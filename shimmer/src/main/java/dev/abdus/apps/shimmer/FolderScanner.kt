@@ -2,6 +2,7 @@ package dev.abdus.apps.shimmer
 
 import android.content.ContentUris
 import android.content.Context
+import android.database.Cursor
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -54,6 +55,9 @@ private class FileScanner : ImageScanner {
     }
 }
 
+private fun Cursor.positiveIntOrNull(index: Int): Int? =
+    if (index < 0 || isNull(index)) null else getInt(index).takeIf { it > 0 }
+
 private class DocumentScanner(private val context: Context) : ImageScanner {
     override fun scan(uri: Uri, existingFiles: Map<Uri, Long?>?): List<ScannedImage> {
         val treeId = try {
@@ -70,15 +74,28 @@ private class DocumentScanner(private val context: Context) : ImageScanner {
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME
         )
+        // Not part of the SAF contract; some providers (e.g. Immich) report them anyway.
+        val projectionWithDimensions = projection + arrayOf(
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT
+        )
 
         val results = mutableListOf<ScannedImage>()
 
         try {
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val cursor = try {
+                context.contentResolver.query(childrenUri, projectionWithDimensions, null, null, null)
+            } catch (e: IllegalArgumentException) {
+                Log.d(TAG, "Provider rejected dimension columns for $uri, retrying without", e)
+                context.contentResolver.query(childrenUri, projection, null, null, null)
+            }
+            cursor?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val sizeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
                 val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val widthIdx = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                val heightIdx = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
 
                 while (cursor.moveToNext()) {
                     val mimeType = cursor.getString(mimeIdx)
@@ -93,8 +110,12 @@ private class DocumentScanner(private val context: Context) : ImageScanner {
 
                         // Check if file is already indexed (URI + size match)
                         val isExisting = existingFiles?.get(fileUri) == fileSize
+                        val reportedWidth = cursor.positiveIntOrNull(widthIdx)
+                        val reportedHeight = cursor.positiveIntOrNull(heightIdx)
 
-                        if (isExisting) {
+                        if (reportedWidth != null && reportedHeight != null) {
+                            results.add(ScannedImage(fileUri, reportedWidth, reportedHeight, fileSize))
+                        } else if (isExisting) {
                             results.add(ScannedImage(fileUri, null, null, fileSize))
                         } else {
                             // New or changed file - decode bitmap
