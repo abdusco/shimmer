@@ -107,6 +107,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun handleSourcesAction(action: SourcesAction) {
         when (action) {
             SourcesAction.ViewCurrentWallpaper -> viewCurrentWallpaper()
+            SourcesAction.NavigateToHistory -> {
+                val intent = FolderDetailActivity.createHistoryIntent(getApplication())
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                getApplication<Application>().startActivity(intent)
+            }
             is SourcesAction.NavigateToFolderDetail -> navigateToFolderDetail(action.folderId, action.folderName)
             SourcesAction.NavigateToFolderSelection -> navigateToFolderSelection()
             is SourcesAction.UpdateImageCycle -> preferences.setImageCycleSettings(action.settings)

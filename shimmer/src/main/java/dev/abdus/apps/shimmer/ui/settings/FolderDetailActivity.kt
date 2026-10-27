@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -59,20 +60,22 @@ class FolderDetailActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val folderId = intent.getLongExtra(EXTRA_FOLDER_ID, -1L)
-        val folderName = intent.getStringExtra(EXTRA_FOLDER_NAME) ?: "Images"
+        val isHistory = intent.getBooleanExtra(EXTRA_HISTORY, false)
+        val folderName = if (isHistory) "History" else intent.getStringExtra(EXTRA_FOLDER_NAME) ?: "Images"
 
-        if (folderId == -1L) {
+        if (folderId == -1L && !isHistory) {
             finish()
             return
         }
 
         val repo = ImageFolderRepository(this, lifecycleScope)
-        val viewModel = ViewModelProvider(this, FolderDetailViewModelFactory(repo, folderId))[FolderDetailViewModel::class.java]
+        val viewModel = ViewModelProvider(this, FolderDetailViewModelFactory(repo, if (isHistory) null else folderId))[FolderDetailViewModel::class.java]
 
         setContent {
             ShimmerTheme {
                 FolderDetailScreen(
                     title = folderName,
+                    isHistory = isHistory,
                     viewModel = viewModel,
                     onBackClick = { finish() },
                     onImageClick = { uri ->
@@ -87,6 +90,10 @@ class FolderDetailActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_FOLDER_ID = "folder_id"
         private const val EXTRA_FOLDER_NAME = "folder_name"
+        private const val EXTRA_HISTORY = "history"
+
+        fun createHistoryIntent(context: Context): Intent =
+            Intent(context, FolderDetailActivity::class.java).putExtra(EXTRA_HISTORY, true)
 
         fun createIntent(context: Context, folderId: Long, folderName: String): Intent {
             return Intent(context, FolderDetailActivity::class.java).apply {
@@ -99,15 +106,15 @@ class FolderDetailActivity : ComponentActivity() {
 
 class FolderDetailViewModel(
     repository: ImageFolderRepository,
-    folderId: Long,
+    folderId: Long?,
 ) : ViewModel() {
-    val images: StateFlow<List<ImageEntry>> = repository.getImagesForFolderFlow(folderId)
+    val images: StateFlow<List<ImageEntry>> = (if (folderId == null) repository.getRecentImagesFlow() else repository.getImagesForFolderFlow(folderId))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 }
 
 class FolderDetailViewModelFactory(
     private val repository: ImageFolderRepository,
-    private val folderId: Long,
+    private val folderId: Long?,
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return FolderDetailViewModel(repository, folderId) as T
@@ -118,6 +125,7 @@ class FolderDetailViewModelFactory(
 @Composable
 fun FolderDetailScreen(
     title: String,
+    isHistory: Boolean,
     viewModel: FolderDetailViewModel,
     onBackClick: () -> Unit,
     onImageClick: (Uri) -> Unit,
@@ -136,7 +144,11 @@ fun FolderDetailScreen(
             )
         },
     ) { padding ->
-        LazyVerticalStaggeredGrid(
+        if (images.isEmpty() && isHistory) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text("No wallpaper history yet")
+            }
+        } else LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(2),
             modifier = Modifier
                 .fillMaxSize()

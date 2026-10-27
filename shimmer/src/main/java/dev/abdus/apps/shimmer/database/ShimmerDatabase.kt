@@ -154,6 +154,9 @@ interface ImageDao {
     @Query("SELECT uri, width, height FROM images WHERE folderId = :folderId ORDER BY createdAt DESC")
     fun getImagesForFolderFlow(folderId: Long): Flow<List<ImageEntry>>
 
+    @Query("SELECT uri, width, height FROM images WHERE lastShownAt IS NOT NULL ORDER BY lastShownAt DESC, id DESC LIMIT 20")
+    fun getRecentImagesFlow(): Flow<List<ImageEntry>>
+
     @Query("UPDATE images SET lastShownAt = :isoDate WHERE id = :id")
     suspend fun updateLastShown(id: Long, isoDate: String)
 

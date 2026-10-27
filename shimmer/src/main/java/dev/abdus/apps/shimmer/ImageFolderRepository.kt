@@ -292,6 +292,8 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
     fun getImagesForFolderFlow(folderId: Long): Flow<List<ImageEntry>> =
         dao.getImagesForFolderFlow(folderId)
 
+    fun getRecentImagesFlow(): Flow<List<ImageEntry>> = dao.getRecentImagesFlow()
+
     suspend fun updateImageLastShown(uri: Uri) = withContext(Dispatchers.IO) {
         dao.updateLastShownByUri(uri, isoNow())
     }

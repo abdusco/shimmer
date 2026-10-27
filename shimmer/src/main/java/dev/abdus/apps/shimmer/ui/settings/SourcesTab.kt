@@ -21,11 +21,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +57,7 @@ data class SourcesState(
 
 sealed interface SourcesAction {
     data object ViewCurrentWallpaper : SourcesAction
+    data object NavigateToHistory : SourcesAction
     data class NavigateToFolderDetail(val folderId: Long, val folderName: String) : SourcesAction
     data object NavigateToFolderSelection : SourcesAction
     data class UpdateImageCycle(val settings: ImageCycleSettings) : SourcesAction
@@ -75,6 +79,7 @@ fun SourcesTab(
                 wallpaperUri = state.currentWallpaperUri,
                 wallpaperName = state.currentWallpaperName,
                 onViewImage = { onAction(SourcesAction.ViewCurrentWallpaper) },
+                onViewHistory = { onAction(SourcesAction.NavigateToHistory) },
             )
         }
 
@@ -100,6 +105,7 @@ private fun CurrentWallpaperCard(
     wallpaperUri: Uri?,
     wallpaperName: String?,
     onViewImage: () -> Unit,
+    onViewHistory: () -> Unit,
 ) {
     val displayName = wallpaperName ?: "No wallpaper"
 
@@ -137,6 +143,17 @@ private fun CurrentWallpaperCard(
                         }
                     }
                 }
+            }
+
+            IconButton(
+                onClick = onViewHistory,
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = Color.Black.copy(alpha = 0.5f),
+                    contentColor = Color.White,
+                ),
+            ) {
+                Icon(Icons.Default.History, contentDescription = "Wallpaper history")
             }
 
             Box(
