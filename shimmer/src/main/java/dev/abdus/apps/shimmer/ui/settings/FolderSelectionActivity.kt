@@ -110,8 +110,7 @@ class FolderSelectionActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val prefs = WallpaperPreferences.create(this)
-        val scope = lifecycleScope // Use lifecycleScope from Activity
-        val repo = ImageFolderRepository(this, scope)
+        val repo = ImageFolderRepository.getInstance(this)
         val viewModel = FolderSelectionViewModel(repo, prefs)
 
         setContent {
@@ -228,9 +227,11 @@ class FolderSelectionViewModel(
     fun refreshAll() {
         viewModelScope.launch {
             _isRefreshing.value = true
-            repository.refreshEnabledFolders()
-            delay(500)
-            _isRefreshing.value = false
+            try {
+                repository.refreshEnabledFolders()
+            } finally {
+                _isRefreshing.value = false
+            }
         }
     }
 

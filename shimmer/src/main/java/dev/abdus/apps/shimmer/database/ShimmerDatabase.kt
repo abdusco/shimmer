@@ -96,9 +96,6 @@ interface ImageDao {
     @Query("SELECT id FROM folders WHERE uri = :uri LIMIT 1")
     suspend fun getFolderId(uri: Uri): Long?
 
-    @Query("SELECT lastScannedAt FROM folders WHERE id = :id")
-    suspend fun getFolderLastScanned(id: Long): String?
-
     @Query("UPDATE folders SET isEnabled = :isEnabled WHERE id = :id")
     suspend fun updateFolderEnabled(id: Long, isEnabled: Boolean)
 
@@ -122,28 +119,6 @@ interface ImageDao {
 
     @Query("DELETE FROM images WHERE uri = :uri")
     suspend fun deleteImageByUri(uri: Uri)
-
-    /**
-     * Finds the next folder in the round-robin cycle.
-     */
-    @Query("""
-        SELECT * FROM folders
-        WHERE isEnabled = 1
-        ORDER BY lastPickedAt ASC, id ASC
-        LIMIT 1
-    """)
-    suspend fun getNextRoundRobinFolder(): FolderEntity?
-
-    /**
-     * Picks the next image from a specific folder.
-     */
-    @Query("""
-        SELECT * FROM images 
-        WHERE folderId = :folderId 
-        ORDER BY lastShownAt ASC, favoriteRank DESC, RANDOM() 
-        LIMIT 1
-    """)
-    suspend fun getNextImageFromFolder(folderId: Long): ImageEntity?
 
     @Query("SELECT * FROM images ORDER BY lastShownAt DESC LIMIT 1")
     suspend fun getLatestShownImage(): ImageEntity?
@@ -192,14 +167,15 @@ interface ImageDao {
      * 3. Picks randomly among the top candidates.
      */
     @Query("""
-        SELECT images.* 
-        FROM images 
-        JOIN folders ON images.folderId = folders.id
-        WHERE folders.isEnabled = 1
-        ORDER BY 
-            folders.lastPickedAt ASC,
-            (images.lastShownAt IS NOT NULL) ASC,
-            RANDOM()
+        SELECT * FROM images
+        WHERE folderId = (
+            SELECT f.id FROM folders f
+            WHERE f.isEnabled = 1
+              AND EXISTS (SELECT 1 FROM images i WHERE i.folderId = f.id)
+            ORDER BY f.lastPickedAt ASC, f.id ASC
+            LIMIT 1
+        )
+        ORDER BY (lastShownAt IS NOT NULL) ASC, RANDOM()
         LIMIT 1
     """)
     suspend fun findNextCycleImage(): ImageEntity?

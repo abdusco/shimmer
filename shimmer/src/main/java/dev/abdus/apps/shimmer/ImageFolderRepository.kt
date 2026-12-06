@@ -14,6 +14,7 @@ import dev.abdus.apps.shimmer.database.ImageUriAndSize
 import dev.abdus.apps.shimmer.database.ShimmerDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,8 +31,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-class ImageFolderRepository(context: Context, private val scope: CoroutineScope) {
+class ImageFolderRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = WallpaperPreferences.create(appContext)
     private val db = ShimmerDatabase.getInstance(appContext)
     private val dao = db.imageDao()
@@ -40,8 +42,23 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
     private val _activeScans = MutableStateFlow<Set<Long>>(emptySet())
     val activeScans: StateFlow<Set<Long>> = _activeScans.asStateFlow()
 
+    // Keep strong reference to listener (SharedPreferences holds WeakHashMap).
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == WallpaperPreferences.KEY_FAVORITES_FOLDER_URI || key == WallpaperPreferences.KEY_SHARED_FOLDER_URI) {
+            scope.launch { registerSpecialFolders() }
+        }
+    }
+
     companion object {
         private const val TAG = "ImageFolderRepository"
+
+        @Volatile
+        private var instance: ImageFolderRepository? = null
+
+        fun getInstance(context: Context): ImageFolderRepository =
+            instance ?: synchronized(this) {
+                instance ?: ImageFolderRepository(context).also { instance = it }
+            }
 
         data class FolderMetadata(
             val folderId: Long,
@@ -60,33 +77,21 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
     }
 
     init {
-        Log.d(TAG, "Initializing Repository")
-        // Handle initial sync
         scope.launch { registerSpecialFolders() }
-
-        // Automatically sync when special folder prefs change
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == WallpaperPreferences.KEY_FAVORITES_FOLDER_URI || key == WallpaperPreferences.KEY_SHARED_FOLDER_URI) {
-                Log.d(TAG, "Special folder configuration changed ($key), syncing")
-                scope.launch { registerSpecialFolders() }
-            }
-        }
-        prefs.registerListener(listener)
+        prefs.registerListener(prefsListener)
     }
 
-    /**
-     * Observes library changes and notifies if the current image is no longer valid.
-     */
     fun observeImageInvalidation(
+        observerScope: CoroutineScope,
         uriProvider: () -> Uri?,
         onInvalidated: () -> Unit,
     ) {
-        scope.launch {
+        observerScope.launch {
             dao.getEnabledFoldersCountFlow()
                 .distinctUntilChanged()
                 .collect {
                     val currentUri = uriProvider() ?: return@collect
-                    if (!isImageManagedAndEnabled(currentUri)) {
+                    if (!dao.isImageManagedAndEnabled(currentUri)) {
                         Log.d(TAG, "Current image $currentUri invalidated by library change")
                         withContext(Dispatchers.Main) {
                             onInvalidated()
@@ -96,9 +101,6 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         }
     }
 
-    /**
-     * Flow of folder metadata (URI, count, thumbnail) for the UI.
-     */
     val foldersMetadataFlow: Flow<Map<Uri, FolderMetadata>> = combine(
         dao.getFoldersMetadataFlow(),
         activeScans,
@@ -115,25 +117,19 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         }
     }
 
-    suspend fun registerSpecialFolders() = withContext(Dispatchers.IO) {
+    suspend fun registerSpecialFolders() {
         runCatching {
             val favoritesUri = FavoritesFolderResolver.getEffectiveFavoritesUri(prefs)
             val sharedUri = SharedFolderResolver.getEffectiveSharedUri(prefs)
             val timestamp = isoNow()
 
             db.withTransaction {
-                // Cleanup stale default folders if custom ones are active
                 val defaultFavUri = FavoritesFolderResolver.getDefaultFavoritesUri()
-                if (favoritesUri != defaultFavUri) {
-                    dao.deleteFolderByUri(defaultFavUri)
-                }
+                if (favoritesUri != defaultFavUri) dao.deleteFolderByUri(defaultFavUri)
 
                 val defaultSharedUri = SharedFolderResolver.getDefaultSharedUri()
-                if (sharedUri != defaultSharedUri) {
-                    dao.deleteFolderByUri(defaultSharedUri)
-                }
+                if (sharedUri != defaultSharedUri) dao.deleteFolderByUri(defaultSharedUri)
 
-                // Ensure folders exist. OnConflictStrategy.IGNORE handles existing ones.
                 dao.insertFolder(FolderEntity(uri = favoritesUri, isEnabled = true, lastScannedAt = null, createdAt = timestamp))
                 dao.insertFolder(FolderEntity(uri = sharedUri, isEnabled = true, lastScannedAt = null, createdAt = timestamp))
             }
@@ -142,37 +138,27 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         }
     }
 
-    suspend fun addFolder(uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun addFolder(uri: Uri) {
         runCatching {
             val timestamp = isoNow()
             val folderId = db.withTransaction {
                 val insertedId = dao.insertFolder(FolderEntity(uri = uri, isEnabled = true, lastScannedAt = timestamp, createdAt = timestamp))
                 if (insertedId != -1L) insertedId else dao.getFolderId(uri)
             }
-            if (folderId != null) {
-                scanAndIndex(folderId, uri)
-            }
+            if (folderId != null) scanAndIndex(folderId, uri)
         }.onFailure {
             Log.e(TAG, "Failed to add folder", it)
         }
     }
 
-    suspend fun refreshFolder(uri: Uri) = withContext(Dispatchers.IO) {
-        val folderId = dao.getFolderId(uri)
-        if (folderId != null) {
-            scanAndIndex(folderId, uri)
-        }
+    suspend fun refreshFolder(uri: Uri) {
+        dao.getFolderId(uri)?.let { scanAndIndex(it, uri) }
     }
 
-    suspend fun removeFolder(uri: Uri) = withContext(Dispatchers.IO) {
-        dao.deleteFolderByUri(uri)
-    }
+    suspend fun removeFolder(uri: Uri) = dao.deleteFolderByUri(uri)
 
-    suspend fun toggleFolderEnabled(uri: Uri, enabled: Boolean) = withContext(Dispatchers.IO) {
-        val folderId = dao.getFolderId(uri)
-        if (folderId != null) {
-            dao.updateFolderEnabled(folderId, enabled)
-        }
+    suspend fun toggleFolderEnabled(uri: Uri, enabled: Boolean) {
+        dao.getFolderId(uri)?.let { dao.updateFolderEnabled(it, enabled) }
     }
 
     suspend fun scanAndIndex(folderId: Long, folderUri: Uri) = withContext(Dispatchers.IO) {
@@ -180,7 +166,7 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         try {
             val existingFiles = dao.getImageUrisAndSizesForFolder(folderId)
                 .associate { it.uri to it.fileSize }
-            
+
             val images = scanner.scan(folderUri, existingFiles)
             val timestamp = isoNow()
             val entities = images.map {
@@ -204,53 +190,41 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         }
     }
 
-
-    suspend fun nextImageUri(): Uri? = withContext(Dispatchers.IO) {
-        // Fast, side-effect free query (except for updating timestamps)
-        val image = dao.findNextCycleImage() ?: return@withContext null
-        
+    suspend fun nextImageUri(): Uri? {
+        val image = dao.findNextCycleImage() ?: return null
         val now = isoNow()
         db.withTransaction {
             dao.updateFolderLastPicked(image.folderId, now)
             dao.updateLastShown(image.id, now)
         }
-        
-        image.uri
+        return image.uri
     }
 
-    suspend fun markImageAsInvalid(uri: Uri) = withContext(Dispatchers.IO) {
-        Log.d(TAG, "Marking image as invalid (deleting): $uri")
-        dao.deleteImageByUri(uri)
-    }
+    suspend fun markImageAsInvalid(uri: Uri) = dao.deleteImageByUri(uri)
 
-    suspend fun incrementFavoriteRank(uri: Uri) = withContext(Dispatchers.IO) {
-        Log.d(TAG, "Incrementing favorite rank for $uri")
-        dao.incrementFavoriteRank(uri)
-    }
+    suspend fun incrementFavoriteRank(uri: Uri) = dao.incrementFavoriteRank(uri)
 
-    suspend fun getImageByUri(uri: Uri): ImageEntity? = withContext(Dispatchers.IO) {
-        dao.getImageByUri(uri)
-    }
+    suspend fun getImageByUri(uri: Uri): ImageEntity? = dao.getImageByUri(uri)
 
-    suspend fun getImageBySource(folderId: Long, sourceUri: Uri): ImageEntity? = withContext(Dispatchers.IO) {
+    suspend fun getImageBySource(folderId: Long, sourceUri: Uri): ImageEntity? =
         dao.getImageBySource(folderId, sourceUri)
-    }
 
-    suspend fun getImageUrisAndSizesForFolder(folderId: Long): List<ImageUriAndSize> = withContext(Dispatchers.IO) {
+    suspend fun getImageUrisAndSizesForFolder(folderId: Long): List<ImageUriAndSize> =
         dao.getImageUrisAndSizesForFolder(folderId)
-    }
 
-    suspend fun linkImageToSource(imageUri: Uri, sourceUri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun linkImageToSource(imageUri: Uri, sourceUri: Uri) =
         dao.updateImageSource(imageUri, sourceUri)
-    }
 
-    suspend fun addSingleImageToFolder(folderUri: Uri, imageUri: Uri, width: Int? = null, height: Int? = null, fileSize: Long? = null, sourceUri: Uri? = null) = withContext(Dispatchers.IO) {
-        Log.d(TAG, "Adding single image to folder: $folderUri -> $imageUri")
+    suspend fun addSingleImageToFolder(
+        folderUri: Uri,
+        imageUri: Uri,
+        width: Int? = null,
+        height: Int? = null,
+        fileSize: Long? = null,
+        sourceUri: Uri? = null,
+    ) {
         val folderId = dao.getFolderId(folderUri)
-
-        if (folderId == null) {
-            throw IllegalStateException("Folder $folderUri not found in DB")
-        }
+            ?: throw IllegalStateException("Folder $folderUri not found in DB")
 
         val timestamp = isoNow()
         val entity = ImageEntity(
@@ -275,28 +249,18 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         }
     }
 
-    suspend fun getCurrentImageUri(): Uri? = withContext(Dispatchers.IO) {
-        dao.getLatestShownImage()?.uri
-    }
+    suspend fun getCurrentImageUri(): Uri? = dao.getLatestShownImage()?.uri
 
-    val currentImageUriFlow: Flow<Uri?> = dao.getLatestShownImageFlow()
-        .map { it?.uri }
+    val currentImageUriFlow: Flow<Uri?> = dao.getLatestShownImageFlow().map { it?.uri }
 
-    suspend fun getFolderId(uri: Uri): Long? = withContext(Dispatchers.IO) {
-        dao.getFolderId(uri)
-    }
-
-    fun getEnabledFoldersCountFlow(): Flow<Int> =
-        dao.getEnabledFoldersCountFlow()
+    suspend fun getFolderId(uri: Uri): Long? = dao.getFolderId(uri)
 
     fun getImagesForFolderFlow(folderId: Long): Flow<List<ImageEntry>> =
         dao.getImagesForFolderFlow(folderId)
 
     fun getRecentImagesFlow(): Flow<List<ImageEntry>> = dao.getRecentImagesFlow()
 
-    suspend fun updateImageLastShown(uri: Uri) = withContext(Dispatchers.IO) {
-        dao.updateLastShownByUri(uri, isoNow())
-    }
+    suspend fun updateImageLastShown(uri: Uri) = dao.updateLastShownByUri(uri, isoNow())
 
     suspend fun getCurrentImageName(uri: Uri?): String? = withContext(Dispatchers.IO) {
         if (uri == null) return@withContext null
@@ -313,65 +277,40 @@ class ImageFolderRepository(context: Context, private val scope: CoroutineScope)
         }.getOrNull() ?: uri.lastPathSegment
     }
 
-    suspend fun refreshEnabledFolders() = withContext(Dispatchers.IO) {
-        Log.d(TAG, "Refreshing all enabled folders")
+    suspend fun refreshEnabledFolders() {
         val allFolders = dao.getAllFoldersFlow().first()
         allFolders
             .filter { it.isEnabled }
-            .forEach { folder ->
-                scanAndIndex(folder.id, folder.uri)
-            }
+            .forEach { folder -> scanAndIndex(folder.id, folder.uri) }
     }
 
     fun getFolderDisplayName(uri: Uri): String {
-        if (FavoritesFolderResolver.isDefaultFavoritesUri(uri)) {
-            return "Favorites"
-        }
-        if (SharedFolderResolver.isDefaultSharedUri(uri)) {
-            return "Shared"
-        }
-
-        return runCatching {
-            DocumentFile.fromTreeUri(appContext, uri)?.name
-        }.getOrNull() ?: uri.toString()
+        if (FavoritesFolderResolver.isDefaultFavoritesUri(uri)) return "Favorites"
+        if (SharedFolderResolver.isDefaultSharedUri(uri)) return "Shared"
+        return runCatching { DocumentFile.fromTreeUri(appContext, uri)?.name }.getOrNull() ?: uri.toString()
     }
 
     fun formatTreeUriPath(uri: Uri): String {
         return try {
-            if (FavoritesFolderResolver.isDefaultFavoritesUri(uri)) {
-                return FavoritesFolderResolver.getDefaultDisplayPath()
-            }
-            if (SharedFolderResolver.isDefaultSharedUri(uri)) {
-                return SharedFolderResolver.getDefaultDisplayPath()
-            }
-            if (uri.scheme == "file") {
-                return uri.path ?: uri.toString()
-            }
-
-            // For custom schemes or invalid tree URIs, getTreeDocumentId might throw
-            val documentId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-                ?: return uri.toString()
-
-            val colonIndex = documentId.indexOf(':')
-            val storage = if (colonIndex < 0) documentId else documentId.substring(0, colonIndex)
-            val rawPath = if (colonIndex < 0) "" else documentId.substring(colonIndex + 1)
-            val storageLabel = when (storage.lowercase()) {
-                "primary" -> "sdcard"
-                else -> storage
-            }
-            if (rawPath.isBlank()) storageLabel else {
-                val decodedPath = Uri.decode(rawPath).trimStart('/')
-                "$storageLabel/$decodedPath"
+            when {
+                FavoritesFolderResolver.isDefaultFavoritesUri(uri) -> FavoritesFolderResolver.getDefaultDisplayPath()
+                SharedFolderResolver.isDefaultSharedUri(uri) -> SharedFolderResolver.getDefaultDisplayPath()
+                uri.scheme == "file" -> uri.path ?: uri.toString()
+                else -> {
+                    val documentId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+                        ?: return uri.toString()
+                    val colonIndex = documentId.indexOf(':')
+                    val storage = if (colonIndex < 0) documentId else documentId.substring(0, colonIndex)
+                    val rawPath = if (colonIndex < 0) "" else documentId.substring(colonIndex + 1)
+                    val storageLabel = if (storage.equals("primary", ignoreCase = true)) "sdcard" else storage
+                    if (rawPath.isBlank()) storageLabel else "$storageLabel/${Uri.decode(rawPath).trimStart('/')}"
+                }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to format path for ${uri}", e)
+            Log.w(TAG, "Failed to format path for $uri", e)
             uri.toString()
         }
     }
 
     fun isImageUriValid(uri: Uri): Boolean = uri.isValidImage(appContext)
-
-    suspend fun isImageManagedAndEnabled(uri: Uri): Boolean = withContext(Dispatchers.IO) {
-        dao.isImageManagedAndEnabled(uri)
-    }
 }

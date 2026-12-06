@@ -171,21 +171,9 @@ private class MediaStoreScanner(private val context: Context) : ImageScanner {
                     val id = cursor.getLong(idIdx)
                     val fileUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                     val size = cursor.getLong(sizeIdx).takeIf { it > 0 }
-                    
-                    // Check if file is already indexed (URI + size match)
-                    val isExisting = existingFiles?.get(fileUri) == size
-                    
-                    // If existing and size matches, skip width/height lookup (MediaStore already has them)
-                    if (isExisting) {
-                        val width = cursor.getInt(widthIdx).takeIf { it > 0 }
-                        val height = cursor.getInt(heightIdx).takeIf { it > 0 }
-                        add(ScannedImage(fileUri, width, height, size))
-                    } else {
-                        // New or changed file - include dimensions
-                        val width = cursor.getInt(widthIdx).takeIf { it > 0 }
-                        val height = cursor.getInt(heightIdx).takeIf { it > 0 }
-                        add(ScannedImage(fileUri, width, height, size))
-                    }
+                    val width = cursor.getInt(widthIdx).takeIf { it > 0 }
+                    val height = cursor.getInt(heightIdx).takeIf { it > 0 }
+                    add(ScannedImage(fileUri, width, height, size))
                 }
             }
         } ?: emptyList()

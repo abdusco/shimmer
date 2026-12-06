@@ -68,7 +68,7 @@ class FolderDetailActivity : ComponentActivity() {
             return
         }
 
-        val repo = ImageFolderRepository(this, lifecycleScope)
+        val repo = ImageFolderRepository.getInstance(this)
         val viewModel = ViewModelProvider(this, FolderDetailViewModelFactory(repo, if (isHistory) null else folderId))[FolderDetailViewModel::class.java]
 
         setContent {

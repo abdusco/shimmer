@@ -39,7 +39,7 @@ class ShimmerWallpaperService : GLWallpaperService() {
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val preferences = WallpaperPreferences.create(this@ShimmerWallpaperService)
-        private val folderRepository = ImageFolderRepository(this@ShimmerWallpaperService, scope)
+        private val folderRepository = ImageFolderRepository.getInstance(this@ShimmerWallpaperService)
         private val favoritesRepository = FavoritesRepository(this@ShimmerWallpaperService, preferences, folderRepository)
         private val imageLoader = ImageLoader(contentResolver, resources)
         private val cycleScheduler =
@@ -93,7 +93,7 @@ class ShimmerWallpaperService : GLWallpaperService() {
             Actions.registerReceivers(this@ShimmerWallpaperService, shortcutReceiver)
             registerReceiver(screenUnlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
 
-            folderRepository.observeImageInvalidation({ currentImageUri }) {
+            folderRepository.observeImageInvalidation(scope, { currentImageUri }) {
                 Log.d(TAG, "Current image invalidated by library change, forcing switch")
                 requestImageCycle()
             }
