@@ -15,7 +15,6 @@ class TextureArray {
         release()
         handles = newHandles
         this.aspectRatio = aspectRatio
-        GLES30.glFlush()
     }
 
     fun replaceBlurred(blurredHandles: IntArray) {
@@ -27,7 +26,6 @@ class TextureArray {
         next[0] = handles[0]
         blurredHandles.copyInto(next, destinationOffset = 1)
         handles = next
-        GLES30.glFlush()
     }
 
     fun bind(index: Int, textureUnit: Int) {

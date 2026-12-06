@@ -56,7 +56,7 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
 
     override fun onSurfaceCreated() {
         surfaceCreated = true
-        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
 
@@ -113,7 +113,7 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         val target = animationController.targetRenderState
         val imageAlpha = animationController.imageTransitionAnimator.currentValue
 
-        val mvp = viewportManager.currentMvp()
+        val viewportTransform = viewportManager.currentTransform()
 
         val blurPercent = animationController.currentBlurPercent.coerceIn(0f, 1f)
         val duotoneOpacity = animationController.currentDuotoneOpacity.let {
@@ -133,31 +133,32 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         val grainAmount = if (grain.enabled) grain.amount else 0f
 
         touchAnimator.updateTouchPointArrays()
-        val timeSeconds = (SystemClock.elapsedRealtime() % TIME_WRAP_MILLIS) / 1000f
-
-        if (imageAlpha < 1f) {
-            viewportManager.previousMvp()?.let { prevMvp ->
-                previousImage.draw(
-                    activeProgram.uniforms, quad, prevMvp, blurPercent, 1f,
-                    animationController.currentDuotoneLightColor,
-                    animationController.currentDuotoneDarkColor,
-                    duotoneOpacity, target.duotone.blendMode.value,
-                    dimAmount, grainAmount, grainCountX, grainCountY,
-                    touchAnimator.touchPointsArray, touchAnimator.touchIntensitiesArray,
-                    touchAnimator.touchPointCount, timeSeconds,
-                )
-            }
-        }
-
-        currentImage.draw(
-            activeProgram.uniforms, quad, mvp, blurPercent, imageAlpha,
+        val uniforms = activeProgram.uniforms
+        GLES30.glUseProgram(activeProgram.program)
+        uniforms.setDuotoneColors(
             animationController.currentDuotoneLightColor,
             animationController.currentDuotoneDarkColor,
-            duotoneOpacity, target.duotone.blendMode.value,
-            dimAmount, grainAmount, grainCountX, grainCountY,
-            touchAnimator.touchPointsArray, touchAnimator.touchIntensitiesArray,
-            touchAnimator.touchPointCount, timeSeconds,
         )
+        uniforms.setDuotoneOpacity(duotoneOpacity)
+        uniforms.setDuotoneBlendMode(target.duotone.blendMode.value)
+        uniforms.setDimAmount(dimAmount)
+        uniforms.setGrain(grainAmount, grainCountX, grainCountY)
+        uniforms.setTouchPoints(touchAnimator.touchPointsArray, touchAnimator.touchPointCount)
+        if (touchAnimator.touchPointCount > 0) {
+            val timeSeconds = (SystemClock.elapsedRealtime() % TIME_WRAP_MILLIS) / 1000f
+            uniforms.setTime(timeSeconds)
+        }
+
+        if (imageAlpha < 1f) {
+            viewportManager.previousTransform()?.let { prevTransform ->
+                previousImage.draw(uniforms, quad, prevTransform, blurPercent, 1f)
+            }
+            GLES30.glEnable(GLES30.GL_BLEND)
+            currentImage.draw(uniforms, quad, viewportTransform, blurPercent, imageAlpha)
+            GLES30.glDisable(GLES30.GL_BLEND)
+        } else {
+            currentImage.draw(uniforms, quad, viewportTransform, blurPercent, 1f)
+        }
 
         if (!animationController.imageTransitionAnimator.isRunning && imageAlpha >= 1f) {
             previousImage.release()

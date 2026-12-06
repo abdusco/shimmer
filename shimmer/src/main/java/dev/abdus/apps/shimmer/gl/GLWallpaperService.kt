@@ -7,6 +7,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.service.wallpaper.WallpaperService
 import android.util.Log
@@ -58,6 +59,7 @@ open class GLWallpaperService : WallpaperService() {
             renderPending.set(false)
             drawFrame()
         }
+        private val scheduleFrameRunnable = Runnable { scheduleFrameLocked() }
 
         fun setEGLContextClientVersion(version: Int) {
             check(glThread == null) { "setRenderer has already been called" }
@@ -68,7 +70,7 @@ open class GLWallpaperService : WallpaperService() {
         fun setRenderer(renderer: Renderer) {
             check(glThread == null) { "setRenderer has already been called" }
             this.renderer = renderer
-            val thread = HandlerThread("GLThread", Process.THREAD_PRIORITY_BACKGROUND)
+            val thread = HandlerThread("GLThread", Process.THREAD_PRIORITY_DEFAULT)
             thread.start()
             glThread = thread
             glHandler = Handler(thread.looper).also { h ->
@@ -86,7 +88,11 @@ open class GLWallpaperService : WallpaperService() {
         open fun requestRender() {
             val handler = glHandler ?: return
             if (renderPending.compareAndSet(false, true)) {
-                handler.post { scheduleFrameLocked() }
+                if (Looper.myLooper() == handler.looper) {
+                    scheduleFrameLocked()
+                } else {
+                    handler.post(scheduleFrameRunnable)
+                }
             }
         }
 

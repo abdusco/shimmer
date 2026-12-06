@@ -10,9 +10,12 @@ class TouchAnimationController {
         fadeDurationMillis = 0L,
     )
 
-    /** Packed (x, y, radius) triples; only the first [touchPointCount] entries are valid. */
-    val touchPointsArray = FloatArray(TouchBatch.MAX_TOUCH_POINTS * 3)
-    val touchIntensitiesArray = FloatArray(TouchBatch.MAX_TOUCH_POINTS)
+    companion object {
+        private const val MAX_DISTORTION_OFFSET = 0.02f
+    }
+
+    /** Packed (x, y, radius, strength) vec4s; only the first [touchPointCount] entries are valid. */
+    val touchPointsArray = FloatArray(TouchBatch.MAX_TOUCH_POINTS * 4)
     var touchPointCount = 0
         private set
 
@@ -93,14 +96,15 @@ class TouchAnimationController {
 
     fun updateTouchPointArrays() {
         val touchCount = activeTouches.size.coerceAtMost(TouchBatch.MAX_TOUCH_POINTS)
-        val intensity = if (chromaticSettings.enabled) chromaticSettings.intensity else 0f
+        val scale = if (chromaticSettings.enabled) chromaticSettings.intensity * MAX_DISTORTION_OFFSET else 0f
 
         for (i in 0 until touchCount) {
             val touch = activeTouches[i]
-            touchPointsArray[i * 3] = touch.x
-            touchPointsArray[i * 3 + 1] = touch.y
-            touchPointsArray[i * 3 + 2] = touch.radius
-            touchIntensitiesArray[i] = touch.intensity * intensity
+            val base = i * 4
+            touchPointsArray[base] = touch.x
+            touchPointsArray[base + 1] = touch.y
+            touchPointsArray[base + 2] = touch.radius
+            touchPointsArray[base + 3] = touch.intensity * scale
         }
         touchPointCount = touchCount
     }

@@ -17,16 +17,17 @@ class GLBlur {
     companion object {
         // Max downscaled radius is 400 / 8 = 50px -> at most 26 linear-interpolated taps.
         private const val MAX_SAMPLES = 32
+        private val COLOR_ATTACHMENT = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0)
 
         // language=glsl
         private const val VERTEX_SHADER = """#version 300 es
-            layout(location = 0) in vec4 aPosition;
+            layout(location = 0) in vec2 aPosition;
             layout(location = 1) in vec2 aTexCoords;
             out vec2 vTexCoord;
             void main() {
                 vTexCoord = aTexCoords;
                 // Flip Y when rendering into FBOs so top-down GLUtils.texImage2D UVs stay top-down.
-                gl_Position = vec4(aPosition.x, -aPosition.y, aPosition.z, 1.0);
+                gl_Position = vec4(aPosition.x, -aPosition.y, 0.0, 1.0);
             }
         """
 
@@ -34,7 +35,7 @@ class GLBlur {
         private const val FRAGMENT_SHADER_COPY = """#version 300 es
             precision mediump float;
             uniform sampler2D uTexture;
-            in vec2 vTexCoord;
+            in highp vec2 vTexCoord;
             out vec4 fragColor;
             void main() {
                 fragColor = texture(uTexture, vTexCoord);
@@ -45,21 +46,19 @@ class GLBlur {
         private val FRAGMENT_SHADER_BLUR = """#version 300 es
             precision mediump float;
             uniform sampler2D uTexture;
-            uniform vec2 uTexelSize;
-            uniform vec2 uDirection;
+            uniform highp vec2 uStep;
             uniform int uSampleCount;
-            uniform float uOffsets[$MAX_SAMPLES];
+            uniform highp float uOffsets[$MAX_SAMPLES];
             uniform float uWeights[$MAX_SAMPLES];
-            in vec2 vTexCoord;
+            in highp vec2 vTexCoord;
             out vec4 fragColor;
 
             void main() {
                 vec4 color = texture(uTexture, vTexCoord) * uWeights[0];
                 for (int i = 1; i < $MAX_SAMPLES; i++) {
                     if (i >= uSampleCount) break;
-                    vec2 offset = uDirection * uTexelSize * uOffsets[i];
-                    color += texture(uTexture, vTexCoord + offset) * uWeights[i];
-                    color += texture(uTexture, vTexCoord - offset) * uWeights[i];
+                    highp vec2 offset = uStep * uOffsets[i];
+                    color += (texture(uTexture, vTexCoord + offset) + texture(uTexture, vTexCoord - offset)) * uWeights[i];
                 }
                 fragColor = color;
             }
@@ -70,8 +69,7 @@ class GLBlur {
     private var programBlur = 0
     private val framebuffers = IntArray(2)
 
-    private var uTexelSize = -1
-    private var uDirection = -1
+    private var uStep = -1
     private var uSampleCount = -1
     private var uOffsets = -1
     private var uWeights = -1
@@ -87,8 +85,7 @@ class GLBlur {
 
         GLES30.glUseProgram(programBlur)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(programBlur, "uTexture"), 0)
-        uTexelSize = GLES30.glGetUniformLocation(programBlur, "uTexelSize")
-        uDirection = GLES30.glGetUniformLocation(programBlur, "uDirection")
+        uStep = GLES30.glGetUniformLocation(programBlur, "uStep")
         uSampleCount = GLES30.glGetUniformLocation(programBlur, "uSampleCount")
         uOffsets = GLES30.glGetUniformLocation(programBlur, "uOffsets")
         uWeights = GLES30.glGetUniformLocation(programBlur, "uWeights")
@@ -98,7 +95,7 @@ class GLBlur {
 
     /**
      * Generates blur keyframe textures from [sourceTex] and returns their GL texture handles.
-     * Restores the default framebuffer, blend state, and viewport on exit.
+     * Restores the default framebuffer and viewport on exit.
      */
     fun generateLevels(
         sourceTex: Int,
@@ -120,7 +117,10 @@ class GLBlur {
         }
 
         val result = IntArray(numKeyframes)
-        val scratch = IntArray(1)
+        var scratchTex = 0
+        var scratchW = 0
+        var scratchH = 0
+        val scratchBuf = IntArray(1)
 
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -143,6 +143,7 @@ class GLBlur {
                     GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
                     GLES30.GL_TEXTURE_2D, outTex, 0,
                 )
+                GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, COLOR_ATTACHMENT, 0)
                 GLES30.glUseProgram(programCopy)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
                 quad.draw()
@@ -150,38 +151,46 @@ class GLBlur {
                 val r = (currentRadius / divisor).roundToInt()
                 if (r < 1) continue
 
-                val scratchTex = TextureLoader.allocate(targetW, targetH)
-                try {
-                    val (weights, offsets) = calculateOptimizedWeights(r)
-                    GLES30.glUseProgram(programBlur)
-                    GLES30.glUniform2f(uTexelSize, 1f / targetW, 1f / targetH)
-                    GLES30.glUniform1i(uSampleCount, weights.size)
-                    GLES30.glUniform1fv(uWeights, weights.size, weights, 0)
-                    GLES30.glUniform1fv(uOffsets, offsets.size, offsets, 0)
-
-                    // Pass 1: horizontal (outTex -> scratchTex)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[1])
-                    GLES30.glFramebufferTexture2D(
-                        GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-                        GLES30.GL_TEXTURE_2D, scratchTex, 0,
-                    )
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outTex)
-                    GLES30.glUniform2f(uDirection, 1f, 0f)
-                    quad.draw()
-
-                    // Pass 2: vertical (scratchTex -> outTex)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[0])
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, scratchTex)
-                    GLES30.glUniform2f(uDirection, 0f, 1f)
-                    quad.draw()
-                } finally {
-                    scratch[0] = scratchTex
-                    GLES30.glDeleteTextures(1, scratch, 0)
+                if (scratchTex == 0 || scratchW != targetW || scratchH != targetH) {
+                    if (scratchTex != 0) {
+                        scratchBuf[0] = scratchTex
+                        GLES30.glDeleteTextures(1, scratchBuf, 0)
+                    }
+                    scratchTex = TextureLoader.allocate(targetW, targetH)
+                    scratchW = targetW
+                    scratchH = targetH
                 }
+
+                val (weights, offsets) = calculateOptimizedWeights(r)
+                GLES30.glUseProgram(programBlur)
+                GLES30.glUniform1i(uSampleCount, weights.size)
+                GLES30.glUniform1fv(uWeights, weights.size, weights, 0)
+                GLES30.glUniform1fv(uOffsets, offsets.size, offsets, 0)
+
+                // Pass 1: horizontal (outTex -> scratchTex)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[1])
+                GLES30.glFramebufferTexture2D(
+                    GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, scratchTex, 0,
+                )
+                GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, COLOR_ATTACHMENT, 0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outTex)
+                GLES30.glUniform2f(uStep, 1f / targetW, 0f)
+                quad.draw()
+
+                // Pass 2: vertical (scratchTex -> outTex)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[0])
+                GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, COLOR_ATTACHMENT, 0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, scratchTex)
+                GLES30.glUniform2f(uStep, 0f, 1f / targetH)
+                quad.draw()
             }
         } finally {
+            if (scratchTex != 0) {
+                scratchBuf[0] = scratchTex
+                GLES30.glDeleteTextures(1, scratchBuf, 0)
+            }
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glEnable(GLES30.GL_BLEND)
             if (restoreWidth > 0 && restoreHeight > 0) {
                 GLES30.glViewport(0, 0, restoreWidth, restoreHeight)
             }

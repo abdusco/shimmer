@@ -1,7 +1,6 @@
 package dev.abdus.apps.shimmer
 
 import android.graphics.Bitmap
-import android.opengl.GLES30
 import dev.abdus.apps.shimmer.gl.GLBlur
 import dev.abdus.apps.shimmer.gl.QuadMesh
 import dev.abdus.apps.shimmer.gl.TextureArray
@@ -73,24 +72,13 @@ class ImageRenderer {
         textures.replaceBlurred(blurred)
     }
 
+    /** Caller must bind the program and set frame-wide uniforms before calling. */
     fun draw(
         uniforms: UniformCache,
         quad: QuadMesh,
-        mvpMatrix: FloatArray,
+        viewportTransform: FloatArray,
         blurPercent: Float,
         alpha: Float,
-        duotoneLightColor: Int,
-        duotoneDarkColor: Int,
-        duotoneOpacity: Float,
-        duotoneBlendMode: Int,
-        dimAmount: Float,
-        grainAmount: Float,
-        grainCountX: Float,
-        grainCountY: Float,
-        touchPoints: FloatArray,
-        touchIntensities: FloatArray,
-        touchPointCount: Int,
-        timeSeconds: Float,
     ) {
         if (textures.isEmpty || alpha <= 0f) return
 
@@ -100,20 +88,14 @@ class ImageRenderer {
         val hi = ceil(progress).toInt().coerceIn(0, keyframes)
         val mix = progress - lo
 
-        GLES30.glUseProgram(uniforms.program)
-        uniforms.setMvpMatrix(mvpMatrix)
-        uniforms.setDuotoneColors(duotoneLightColor, duotoneDarkColor)
-        uniforms.setDuotoneOpacity(duotoneOpacity)
-        uniforms.setDuotoneBlendMode(duotoneBlendMode)
-        uniforms.setDimAmount(dimAmount)
-        uniforms.setGrain(grainAmount, grainCountX, grainCountY)
-        uniforms.setTouchPoints(touchPoints, touchIntensities, touchPointCount)
-        uniforms.setTime(timeSeconds)
+        uniforms.setViewportTransform(viewportTransform)
         uniforms.setBlurMix(mix)
         uniforms.setAlpha(alpha)
 
         textures.bind(lo, 0)
-        textures.bind(hi, 1)
+        if (hi != lo) {
+            textures.bind(hi, 1)
+        }
 
         quad.draw()
     }

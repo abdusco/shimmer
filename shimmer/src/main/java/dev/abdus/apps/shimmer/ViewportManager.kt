@@ -1,95 +1,86 @@
 package dev.abdus.apps.shimmer
 
-import android.opengl.Matrix
 import kotlin.math.max
 
+/**
+ * Computes the 2D crop-and-parallax transform `(scaleX, scaleY, offsetX)` that maps
+ * fullscreen quad coordinates `[-1, 1]` to NDC without a 4x4 matrix multiply.
+ */
 class ViewportManager {
     private var surfaceAspectRatio = 1f
     private var currentImageAspectRatio = 1f
     private var previousImageAspectRatio: Float? = null
-    
-    private val viewMatrix = FloatArray(16)
-    private val projectionMatrix = FloatArray(16)
-    private val previousProjectionMatrix = FloatArray(16)
-    private val mvpMatrix = FloatArray(16)
-    private val previousMvpMatrix = FloatArray(16)
-    private var projectionDirty = true
-    
+
+    private val currentTransform = floatArrayOf(1f, 1f, 0f)
+    private val previousTransform = floatArrayOf(1f, 1f, 0f)
+    private var currentDirty = true
+    private var previousDirty = true
+
     val parallaxAnimator = SmoothingFloatAnimator().apply { reset(0.5f) }
-    
-    init {
-        // Set up static view matrix (camera looking at origin)
-        Matrix.setLookAtM(viewMatrix, 0, 0f, 0f, 1f, 0f, 0f, -1f, 0f, 1f, 0f)
-        Matrix.setIdentityM(projectionMatrix, 0)
-        Matrix.setIdentityM(previousProjectionMatrix, 0)
-        Matrix.setIdentityM(mvpMatrix, 0)
-        Matrix.setIdentityM(previousMvpMatrix, 0)
-    }
-    
+
     fun setSurfaceDimensions(dimensions: SurfaceDimensions) {
         surfaceAspectRatio = dimensions.aspectRatio.coerceAtLeast(0.01f)
-        projectionDirty = true
+        currentDirty = true
+        previousDirty = true
     }
-    
+
     fun setCurrentImageAspectRatio(aspectRatio: Float) {
         currentImageAspectRatio = aspectRatio
-        projectionDirty = true
+        currentDirty = true
     }
-    
+
     fun setImageTransitionState(previousAspectRatio: Float?) {
         previousImageAspectRatio = previousAspectRatio
-        projectionDirty = true
+        previousDirty = true
     }
-    
+
     fun setParallaxTarget(offset: Float) {
         parallaxAnimator.setTarget(offset)
     }
-    
+
     fun tick(): Boolean {
         val changed = parallaxAnimator.tick()
-        if (changed) projectionDirty = true
+        if (changed) {
+            currentDirty = true
+            previousDirty = true
+        }
         return changed
     }
 
-    fun currentMvp(): FloatArray {
-        if (projectionDirty && currentImageAspectRatio > 0f) {
-            computeProjectionMatrix(projectionMatrix, currentImageAspectRatio)
-            Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
-            projectionDirty = false
+    fun currentTransform(): FloatArray {
+        if (currentDirty && currentImageAspectRatio > 0f) {
+            computeTransform(currentTransform, currentImageAspectRatio)
+            currentDirty = false
         }
-        return mvpMatrix
+        return currentTransform
     }
 
-    /** Null unless an image transition is in progress. Only valid to call after [currentMvp]. */
-    fun previousMvp(): FloatArray? {
+    /** Null unless an image transition is in progress. */
+    fun previousTransform(): FloatArray? {
         val prevAspect = previousImageAspectRatio ?: return null
         if (prevAspect <= 0f) return null
-
-        computeProjectionMatrix(previousProjectionMatrix, prevAspect)
-        Matrix.multiplyMM(previousMvpMatrix, 0, previousProjectionMatrix, 0, viewMatrix, 0)
-        return previousMvpMatrix
+        if (previousDirty) {
+            computeTransform(previousTransform, prevAspect)
+            previousDirty = false
+        }
+        return previousTransform
     }
-    
-    private fun computeProjectionMatrix(target: FloatArray, imageAspectRatio: Float) {
-        // Defensive checks to prevent NaN or invalid values
+
+    private fun computeTransform(target: FloatArray, imageAspectRatio: Float) {
         if (surfaceAspectRatio <= 0f || imageAspectRatio <= 0f) return
-        
+
         val ratio = surfaceAspectRatio / imageAspectRatio
         if (!ratio.isFinite()) return
-        
+
         val zoom = max(1f, ratio)
         val scaledAspect = zoom / ratio
         if (!scaledAspect.isFinite()) return
-        
-        val panFraction = parallaxAnimator.currentValue * (scaledAspect - 1f) / scaledAspect
-        if (!panFraction.isFinite()) return
-        
-        val left = -1f + 2f * panFraction
-        val right = left + 2f / scaledAspect
-        
-        if (!left.isFinite() || !right.isFinite()) return
-        if (left >= right) return // Invalid bounds
-        
-        Matrix.orthoM(target, 0, left, right, -1f / zoom, 1f / zoom, 0f, 1f)
+
+        val offsetX = (1f - 2f * parallaxAnimator.currentValue) * (scaledAspect - 1f)
+        if (!offsetX.isFinite()) return
+
+        target[0] = scaledAspect
+        target[1] = zoom
+        target[2] = offsetX
     }
 }

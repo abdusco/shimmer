@@ -23,21 +23,26 @@ class ShimmerProgram {
     companion object {
         private val VERTEX_SHADER = """
             #version 300 es
-            uniform mat4 uMVPMatrix;
-            layout(location = 0) in vec4 aPosition;
+            uniform vec3 uViewportTransform;
+            layout(location = 0) in vec2 aPosition;
             layout(location = 1) in vec2 aTexCoords;
             out vec2 vTexCoords;
-            out vec2 vPosition;
+            out vec2 vScreenPos;
             void main() {
                 vTexCoords = aTexCoords;
-                vPosition = aPosition.xy;
-                gl_Position = uMVPMatrix * aPosition;
+                vScreenPos = aPosition * 0.5 + 0.5;
+                gl_Position = vec4(
+                    aPosition.x * uViewportTransform.x + uViewportTransform.z,
+                    aPosition.y * uViewportTransform.y,
+                    0.0,
+                    1.0
+                );
             }
         """.trimIndent()
 
         private val FRAGMENT_SHADER = """
             #version 300 es
-            precision highp float;
+            precision mediump float;
 
             #define MAX_FINGERS 5
 
@@ -51,46 +56,47 @@ class ShimmerProgram {
             uniform int uDuotoneBlendMode;
             uniform float uDimAmount;
             uniform float uGrainAmount;
-            uniform vec2 uGrainCount;
+            uniform highp vec2 uGrainCount;
             uniform int uTouchPointCount;
-            uniform vec3 uTouchPoints[MAX_FINGERS];
-            uniform float uTouchIntensities[MAX_FINGERS];
-            uniform float uTime;
+            uniform highp vec4 uTouchPoints[MAX_FINGERS];
+            uniform highp float uTime;
 
-            in vec2 vTexCoords;
-            in vec2 vPosition;
+            in highp vec2 vTexCoords;
+            in highp vec2 vScreenPos;
             out vec4 fragColor;
 
             #define LUMINOSITY(c) (dot(c, vec3(0.2126, 0.7152, 0.0722)))
             #define DUOTONE_BLEND_MODE_SCREEN 1
             #define EPSILON 1e-7
-            #define MAX_DISTORTION_OFFSET 0.02
+            #define INV_MAX_DISTORTION_OFFSET 50.0
             #define MAX_JITTER_AMPLITUDE 0.03
 
-            float hash12(vec2 p) {
-                vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            highp float hash12(highp vec2 p) {
+                highp vec3 p3 = fract(vec3(p.xyx) * 0.1031);
                 p3 += dot(p3, p3.yzx + 33.33);
                 return fract((p3.x + p3.y) * p3.z);
             }
 
-            float valueNoise(vec2 p) {
-                vec2 i = floor(p);
-                vec2 f = fract(p);
-                vec2 u = f * f * (3.0 - 2.0 * f);
-                float a = hash12(i);
-                float b = hash12(i + vec2(1.0, 0.0));
-                float c = hash12(i + vec2(0.0, 1.0));
-                float d = hash12(i + vec2(1.0));
+            float valueNoise(highp vec2 p) {
+                highp vec2 i = floor(p);
+                highp vec2 f = fract(p);
+                highp vec2 u = f * f * (3.0 - 2.0 * f);
+                highp float a = hash12(i);
+                highp float b = hash12(i + vec2(1.0, 0.0));
+                highp float c = hash12(i + vec2(0.0, 1.0));
+                highp float d = hash12(i + vec2(1.0));
                 return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
             }
 
-            vec3 sampleBlurred(vec2 uv) {
+            vec3 sampleBlurred(highp vec2 uv) {
                 if (uBlurMix < 0.001) return texture(uTexture0, uv).rgb;
                 if (uBlurMix > 0.999) return texture(uTexture1, uv).rgb;
                 return mix(texture(uTexture0, uv).rgb, texture(uTexture1, uv).rgb, uBlurMix);
             }
 
-            vec3 applyDuotone(vec3 color, float lum) {
+            vec3 applyDuotone(vec3 color) {
+                if (uDuotoneOpacity <= 0.001) return color;
+                float lum = LUMINOSITY(color);
                 vec3 duotone = mix(uDuotoneDarkColor, uDuotoneLightColor, lum);
                 if (uDuotoneBlendMode == DUOTONE_BLEND_MODE_SCREEN) {
                     duotone = 1.0 - (1.0 - color) * (1.0 - duotone);
@@ -99,82 +105,72 @@ class ShimmerProgram {
             }
 
             vec3 applyDithering(vec3 color) {
-                uint x = uint(gl_FragCoord.x);
-                uint y = uint(gl_FragCoord.y);
-                float dither = float((x ^ y) * 14923u % 256u) / 255.0;
+                highp uint x = uint(gl_FragCoord.x);
+                highp uint y = uint(gl_FragCoord.y);
+                float dither = float(((x ^ y) * 14923u) & 255u) / 255.0;
                 return color + (dither - 0.5) / 128.0;
             }
 
-            vec3 applyNoise(vec3 color, float lum, float amount) {
-                vec2 grainCoords = vTexCoords * uGrainCount;
-                float noise = valueNoise(floor(grainCoords) + 0.2);
-                float mask = 1.0 - pow(abs(lum - 0.5) * 2.0, 2.0);
+            vec3 applyNoise(vec3 color, float amount) {
+                float lum = LUMINOSITY(color);
+                float noise = hash12(floor(vTexCoords * uGrainCount));
+                float mask = 4.0 * lum * (1.0 - lum);
                 return color + (noise - 0.5) * amount * (0.1 + 0.5 * mask);
             }
 
-            vec2 calculateTouchOffset() {
-                vec2 screenPos = vPosition * 0.5 + 0.5;
-                vec2 offset = vec2(0.0);
-
+            highp vec2 calculateTouchOffset() {
+                highp vec2 offset = vec2(0.0);
                 for (int i = 0; i < MAX_FINGERS; i++) {
                     if (i >= uTouchPointCount) break;
 
-                    vec2 touchPos = uTouchPoints[i].xy;
-                    vec2 delta = screenPos - touchPos;
-                    float dist = length(delta);
-                    float radius = uTouchPoints[i].z;
+                    highp vec4 tp = uTouchPoints[i];
+                    highp vec2 delta = vScreenPos - tp.xy;
+                    highp float distSq = dot(delta, delta);
+                    highp float radius = tp.z;
 
-                    // Linear falloff instead of smoothstep
-                    float falloff = max(0.0, 1.0 - dist / radius);
-
-                    if (dist <= radius) {
-                        float strength = MAX_DISTORTION_OFFSET * uTouchIntensities[i] * falloff;
-                        offset += normalize(delta + EPSILON) * strength;
+                    if (distSq < radius * radius) {
+                        highp float invDist = inversesqrt(distSq + EPSILON);
+                        highp float falloff = 1.0 - (distSq * invDist) / radius;
+                        offset += (delta * invDist) * (tp.w * falloff);
                     }
                 }
                 return offset;
             }
 
             vec2 getNoiseVector() {
-                float t = uTime * 0.5;
-                float n1 = valueNoise(vTexCoords * 5.0 + vec2(t, t * 1.3));
-                float n2 = valueNoise(vTexCoords * 5.0 + vec2(7.1, 4.3) + vec2(t * 1.7, t * 0.9));
+                highp float t = uTime * 0.5;
+                highp vec2 base = vTexCoords * 5.0;
+                float n1 = valueNoise(base + vec2(t, t * 1.3));
+                float n2 = valueNoise(base + vec2(7.1, 4.3) + vec2(t * 1.7, t * 0.9));
                 return (vec2(n1, n2) - 0.5) * 2.0;
             }
 
-            // centerColor is the already duotoned sample at uv, which is what the green
-            // channel resolves to; only the shifted red and blue taps need sampling.
-            vec3 applyChromaticAberration(vec2 uv, vec2 offset, vec3 centerColor) {
+            // centerColor is the already duotoned sample at uv (green channel); only R and B need sampling.
+            vec3 applyChromaticAberration(highp vec2 uv, highp vec2 offset, float offsetLen, vec3 centerColor) {
                 vec2 jitterVec = getNoiseVector();
-                float noiseStrength = clamp(length(offset) / MAX_DISTORTION_OFFSET, 0.0, 1.0);
-                vec2 jitter = jitterVec * MAX_JITTER_AMPLITUDE * noiseStrength;
+                float noiseStrength = clamp(offsetLen * INV_MAX_DISTORTION_OFFSET, 0.0, 1.0);
+                highp vec2 shift = offset + vec2(jitterVec * (MAX_JITTER_AMPLITUDE * noiseStrength));
 
-                vec3 rawR = sampleBlurred(uv + offset + jitter);
-                vec3 rawB = sampleBlurred(uv - offset - jitter);
-
-                vec3 r = applyDuotone(rawR, LUMINOSITY(rawR));
-                vec3 b = applyDuotone(rawB, LUMINOSITY(rawB));
-
+                vec3 r = applyDuotone(sampleBlurred(uv + shift));
+                vec3 b = applyDuotone(sampleBlurred(uv - shift));
                 return vec3(r.r, centerColor.g, b.b);
             }
 
             void main() {
-                vec3 base = sampleBlurred(vTexCoords);
-                vec3 color = applyDuotone(base, LUMINOSITY(base));
+                vec3 color = applyDuotone(sampleBlurred(vTexCoords));
 
                 if (uTouchPointCount > 0) {
-                    vec2 touchOffset = calculateTouchOffset();
-                    if (length(touchOffset) > 0.0001) {
-                        color = applyChromaticAberration(vTexCoords, touchOffset, color);
+                    highp vec2 touchOffset = calculateTouchOffset();
+                    highp float offsetSq = dot(touchOffset, touchOffset);
+                    if (offsetSq > 1e-8) {
+                        color = applyChromaticAberration(vTexCoords, touchOffset, sqrt(offsetSq), color);
                     }
                 }
 
-                // apply dimming
                 color *= (1.0 - uDimAmount);
 
-                float lum = LUMINOSITY(color);
                 if (uGrainAmount > 0.0) {
-                    color = applyNoise(color, lum, uGrainAmount);
+                    color = applyNoise(color, uGrainAmount);
                 } else {
                     color = applyDithering(color);
                 }

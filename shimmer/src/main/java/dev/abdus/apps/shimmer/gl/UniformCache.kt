@@ -7,7 +7,7 @@ import android.opengl.GLES30
  * Uniform state belongs to the program, so one cache is shared by every renderer drawing with it.
  */
 class UniformCache(val program: Int) {
-    private val uMvpMatrix = GLES30.glGetUniformLocation(program, "uMVPMatrix")
+    private val uViewportTransform = GLES30.glGetUniformLocation(program, "uViewportTransform")
     private val uDuotoneLight = GLES30.glGetUniformLocation(program, "uDuotoneLightColor")
     private val uDuotoneDark = GLES30.glGetUniformLocation(program, "uDuotoneDarkColor")
     private val uDuotoneOpacity = GLES30.glGetUniformLocation(program, "uDuotoneOpacity")
@@ -17,13 +17,13 @@ class UniformCache(val program: Int) {
     private val uGrainCount = GLES30.glGetUniformLocation(program, "uGrainCount")
     private val uTouchPointCount = GLES30.glGetUniformLocation(program, "uTouchPointCount")
     private val uTouchPoints = GLES30.glGetUniformLocation(program, "uTouchPoints")
-    private val uTouchIntensities = GLES30.glGetUniformLocation(program, "uTouchIntensities")
     private val uTime = GLES30.glGetUniformLocation(program, "uTime")
     private val uBlurMix = GLES30.glGetUniformLocation(program, "uBlurMix")
     private val uAlpha = GLES30.glGetUniformLocation(program, "uAlpha")
 
-    private val mvp = FloatArray(16)
-    private var mvpValid = false
+    private var transformX = Float.NaN
+    private var transformY = Float.NaN
+    private var transformOffsetX = Float.NaN
     private var duotoneLightColor = 0
     private var duotoneDarkColor = 0
     private var duotoneColorsValid = false
@@ -38,11 +38,15 @@ class UniformCache(val program: Int) {
     private var alpha = Float.NaN
     private var touchPointCount = 0
 
-    fun setMvpMatrix(value: FloatArray) {
-        if (mvpValid && value.contentEquals(mvp)) return
-        GLES30.glUniformMatrix4fv(uMvpMatrix, 1, false, value, 0)
-        value.copyInto(mvp)
-        mvpValid = true
+    fun setViewportTransform(value: FloatArray) {
+        val sx = value[0]
+        val sy = value[1]
+        val ox = value[2]
+        if (sx == transformX && sy == transformY && ox == transformOffsetX) return
+        GLES30.glUniform3f(uViewportTransform, sx, sy, ox)
+        transformX = sx
+        transformY = sy
+        transformOffsetX = ox
     }
 
     fun setDuotoneColors(lightColor: Int, darkColor: Int) {
@@ -112,13 +116,12 @@ class UniformCache(val program: Int) {
         alpha = value
     }
 
-    fun setTouchPoints(points: FloatArray, intensities: FloatArray, count: Int) {
+    fun setTouchPoints(points: FloatArray, count: Int) {
         if (count == 0 && touchPointCount == 0) return
 
         GLES30.glUniform1i(uTouchPointCount, count)
         if (count > 0) {
-            GLES30.glUniform3fv(uTouchPoints, count, points, 0)
-            GLES30.glUniform1fv(uTouchIntensities, count, intensities, 0)
+            GLES30.glUniform4fv(uTouchPoints, count, points, 0)
         }
         touchPointCount = count
     }
