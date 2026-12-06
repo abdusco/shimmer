@@ -7,22 +7,14 @@ class TouchAnimationController {
     private var chromaticSettings = ChromaticAberrationSettings(
         enabled = false,
         intensity = 0f,
-        fadeDurationMillis = 0L
+        fadeDurationMillis = 0L,
     )
-    private val activeIdBuffer = IntArray(MAX_TOUCH_POINTS)
-    private val upIdBuffer = IntArray(MAX_TOUCH_POINTS)
 
     /** Packed (x, y, radius) triples; only the first [touchPointCount] entries are valid. */
-    val touchPointsArray = FloatArray(MAX_TOUCH_POINTS * 3)
-    val touchIntensitiesArray = FloatArray(MAX_TOUCH_POINTS)
+    val touchPointsArray = FloatArray(TouchBatch.MAX_TOUCH_POINTS * 3)
+    val touchIntensitiesArray = FloatArray(TouchBatch.MAX_TOUCH_POINTS)
     var touchPointCount = 0
         private set
-
-    companion object {
-        // Realistically, we don't need more than 5 touches for a good effect.
-        // People don't tend to use both their hands at the same time.
-        private const val MAX_TOUCH_POINTS = 5
-    }
 
     fun setSettings(settings: ChromaticAberrationSettings) {
         chromaticSettings = settings
@@ -30,33 +22,25 @@ class TouchAnimationController {
             activeTouches.clear()
             return
         }
-
         val fadeMs = settings.fadeDurationMillis.toInt()
-        activeTouches.forEach { touch ->
+        for (touch in activeTouches) {
             touch.fadeAnimator.durationMillis = fadeMs
         }
     }
 
-    fun setActiveTouches(touches: List<TouchData>) {
+    fun setActiveTouches(batch: TouchBatch) {
         if (!chromaticSettings.enabled || chromaticSettings.intensity <= 0f) return
-        if (touches.isEmpty()) {
+        val n = batch.count
+        if (n == 0) {
             releaseAllActiveTouches()
             return
         }
 
         var hasActivePointers = false
-        var activeCount = 0
-        var upCount = 0
-        for (touch in touches) {
-            if (touch.action == TouchAction.UP) {
-                if (upCount < MAX_TOUCH_POINTS) {
-                    upIdBuffer[upCount++] = touch.id
-                }
-            } else {
+        for (i in 0 until n) {
+            if (!batch.isUp[i]) {
                 hasActivePointers = true
-                if (activeCount < MAX_TOUCH_POINTS) {
-                    activeIdBuffer[activeCount++] = touch.id
-                }
+                break
             }
         }
         if (!hasActivePointers) {
@@ -64,75 +48,73 @@ class TouchAnimationController {
             return
         }
 
-        // Release any touch that no longer appears in the active pointer set.
+        // Release any touch that no longer appears in the batch.
         for (touchPoint in activeTouches) {
-            if (!touchPoint.isReleased &&
-                !containsId(activeIdBuffer, activeCount, touchPoint.id) &&
-                !containsId(upIdBuffer, upCount, touchPoint.id)) {
+            if (!touchPoint.isReleased && !containsId(batch.ids, n, touchPoint.id)) {
                 releaseTouch(touchPoint)
             }
         }
 
-        for (touch in touches) {
-            when (touch.action) {
-                TouchAction.DOWN -> {
-                    val existingTouch = findActiveTouch(touch.id)
-                    if (existingTouch != null) {
-                        existingTouch.x = touch.x
-                        existingTouch.y = touch.y
-                    } else if (activeTouches.size < MAX_TOUCH_POINTS) {
-                        activeTouches.add(createTouchPoint(touch))
-                    }
-                }
-                TouchAction.MOVE -> {
-                    val existingTouch = findActiveTouch(touch.id)
-                    if (existingTouch != null) {
-                        existingTouch.x = touch.x
-                        existingTouch.y = touch.y
-                    } else if (activeTouches.size < MAX_TOUCH_POINTS) {
-                        activeTouches.add(createTouchPoint(touch))
-                    }
-                }
-                TouchAction.UP -> {
-                    findActiveTouch(touch.id)?.let {
-                        releaseTouch(it)
-                    }
+        for (i in 0 until n) {
+            val id = batch.ids[i]
+            if (batch.isUp[i]) {
+                findActiveTouch(id)?.let { releaseTouch(it) }
+            } else {
+                val existing = findActiveTouch(id)
+                if (existing != null) {
+                    existing.x = batch.xs[i]
+                    existing.y = batch.ys[i]
+                } else if (activeTouches.size < TouchBatch.MAX_TOUCH_POINTS) {
+                    activeTouches.add(createTouchPoint(id, batch.xs[i], batch.ys[i]))
                 }
             }
         }
     }
 
     fun tick(): Boolean {
-        updateTouchPointAnimations()
+        var i = activeTouches.size - 1
+        while (i >= 0) {
+            val touchPoint = activeTouches[i]
+            touchPoint.radiusAnimator.tick()
+            touchPoint.radius = touchPoint.radiusAnimator.currentValue
+
+            touchPoint.fadeAnimator.tick()
+            touchPoint.intensity = touchPoint.fadeAnimator.currentValue
+
+            if (!touchPoint.radiusAnimator.isRunning && !touchPoint.fadeAnimator.isRunning &&
+                touchPoint.radius <= 0.01f && touchPoint.intensity <= 0.01f
+            ) {
+                activeTouches.removeAt(i)
+            }
+            i--
+        }
         return activeTouches.isNotEmpty()
     }
 
     fun updateTouchPointArrays() {
-        val touchCount = activeTouches.size.coerceAtMost(MAX_TOUCH_POINTS)
+        val touchCount = activeTouches.size.coerceAtMost(TouchBatch.MAX_TOUCH_POINTS)
         val intensity = if (chromaticSettings.enabled) chromaticSettings.intensity else 0f
 
         for (i in 0 until touchCount) {
             val touch = activeTouches[i]
-            // as vec3 touch point format: (x, y, radius)
             touchPointsArray[i * 3] = touch.x
             touchPointsArray[i * 3 + 1] = touch.y
             touchPointsArray[i * 3 + 2] = touch.radius
             touchIntensitiesArray[i] = touch.intensity * intensity
         }
-
         touchPointCount = touchCount
     }
 
-    private fun createTouchPoint(touch: TouchData): TouchPoint {
+    private fun createTouchPoint(id: Int, x: Float, y: Float): TouchPoint {
         val fadeMs = chromaticSettings.fadeDurationMillis.toInt()
         val newTouch = TouchPoint(
-            id = touch.id,
-            x = touch.x,
-            y = touch.y,
+            id = id,
+            x = x,
+            y = y,
             radius = 0f,
             intensity = 1f,
             radiusAnimator = TickingFloatAnimator((fadeMs * 1.5f).toInt(), AccelerateDecelerateInterpolator()),
-            fadeAnimator = TickingFloatAnimator(fadeMs, AccelerateDecelerateInterpolator())
+            fadeAnimator = TickingFloatAnimator(fadeMs, AccelerateDecelerateInterpolator()),
         )
         newTouch.radiusAnimator.start(startValue = 0f, endValue = 1f)
         newTouch.fadeAnimator.reset()
@@ -146,29 +128,9 @@ class TouchAnimationController {
         touchPoint.isReleased = true
     }
 
-    private fun updateTouchPointAnimations() {
-        var i = activeTouches.size - 1
-        while (i >= 0) {
-            val touchPoint = activeTouches[i]
-            touchPoint.radiusAnimator.tick()
-            touchPoint.radius = touchPoint.radiusAnimator.currentValue
-
-            touchPoint.fadeAnimator.tick()
-            touchPoint.intensity = touchPoint.fadeAnimator.currentValue
-
-            if (!touchPoint.radiusAnimator.isRunning && !touchPoint.fadeAnimator.isRunning &&
-                touchPoint.radius <= 0.01f && touchPoint.intensity <= 0.01f) {
-                activeTouches.removeAt(i)
-            }
-            i--
-        }
-    }
-
     private fun releaseAllActiveTouches() {
         for (touchPoint in activeTouches) {
-            if (!touchPoint.isReleased) {
-                releaseTouch(touchPoint)
-            }
+            if (!touchPoint.isReleased) releaseTouch(touchPoint)
         }
     }
 

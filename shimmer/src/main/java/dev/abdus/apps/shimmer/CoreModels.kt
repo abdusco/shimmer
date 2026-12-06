@@ -77,16 +77,32 @@ data class Duotone(
     val blendMode: DuotoneBlendMode = DuotoneBlendMode.NORMAL,
 )
 
-enum class TouchAction {
-    DOWN, MOVE, UP
-}
+class TouchBatch(capacity: Int = MAX_TOUCH_POINTS) {
+    val ids = IntArray(capacity)
+    val xs = FloatArray(capacity)
+    val ys = FloatArray(capacity)
+    val isUp = BooleanArray(capacity)
+    var count = 0
 
-data class TouchData(
-    val id: Int,
-    val x: Float,
-    val y: Float,
-    val action: TouchAction,
-)
+    fun clear() {
+        count = 0
+    }
+
+    fun copyFrom(other: TouchBatch) {
+        val n = other.count.coerceAtMost(ids.size)
+        count = n
+        if (n > 0) {
+            other.ids.copyInto(ids, 0, 0, n)
+            other.xs.copyInto(xs, 0, 0, n)
+            other.ys.copyInto(ys, 0, 0, n)
+            other.isUp.copyInto(isUp, 0, 0, n)
+        }
+    }
+
+    companion object {
+        const val MAX_TOUCH_POINTS = 5
+    }
+}
 
 @Serializable
 enum class GestureAction {

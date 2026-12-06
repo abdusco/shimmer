@@ -32,7 +32,10 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
     private var pendingBlurAmount = 0f
     private var imageGeneration = 0
     private val pendingParallaxOffset = AtomicReference<Float?>(null)
-    private val pendingTouches = AtomicReference<List<TouchData>?>(null)
+    private val touchLock = Any()
+    private val pendingTouches = TouchBatch()
+    private val activeTouches = TouchBatch()
+    private var hasPendingTouches = false
 
     private val viewportManager = ViewportManager()
 
@@ -67,8 +70,8 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
             return
         }
 
-        val handles = program!!.handles
-        quad.init(handles.attribPosition, handles.attribTexCoords)
+        val activeProgram = program!!
+        quad.init(activeProgram.attribPosition, activeProgram.attribTexCoords)
 
         pendingBitmap?.let { bmp ->
             pendingBitmap = null
@@ -89,7 +92,18 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         if (!surfaceCreated) return
 
         pendingParallaxOffset.getAndSet(null)?.let { viewportManager.setParallaxTarget(it) }
-        pendingTouches.getAndSet(null)?.let { touchAnimator.setActiveTouches(it) }
+        val applyTouches = synchronized(touchLock) {
+            if (hasPendingTouches) {
+                activeTouches.copyFrom(pendingTouches)
+                hasPendingTouches = false
+                true
+            } else {
+                false
+            }
+        }
+        if (applyTouches) {
+            touchAnimator.setActiveTouches(activeTouches)
+        }
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
 
@@ -119,7 +133,6 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         val grainAmount = if (grain.enabled) grain.amount else 0f
 
         touchAnimator.updateTouchPointArrays()
-        val aspectRatio = surfaceDimensions.aspectRatio
         val timeSeconds = (SystemClock.elapsedRealtime() % TIME_WRAP_MILLIS) / 1000f
 
         if (imageAlpha < 1f) {
@@ -131,7 +144,7 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
                     duotoneOpacity, target.duotone.blendMode.value,
                     dimAmount, grainAmount, grainCountX, grainCountY,
                     touchAnimator.touchPointsArray, touchAnimator.touchIntensitiesArray,
-                    touchAnimator.touchPointCount, aspectRatio, timeSeconds,
+                    touchAnimator.touchPointCount, timeSeconds,
                 )
             }
         }
@@ -143,7 +156,7 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
             duotoneOpacity, target.duotone.blendMode.value,
             dimAmount, grainAmount, grainCountX, grainCountY,
             touchAnimator.touchPointsArray, touchAnimator.touchIntensitiesArray,
-            touchAnimator.touchPointCount, aspectRatio, timeSeconds,
+            touchAnimator.touchPointCount, timeSeconds,
         )
 
         if (!animationController.imageTransitionAnimator.isRunning && imageAlpha >= 1f) {
@@ -277,8 +290,11 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         callbacks.requestRender()
     }
 
-    fun setTouchPoints(touches: List<TouchData>) {
-        pendingTouches.set(touches)
+    fun setTouchPoints(batch: TouchBatch) {
+        synchronized(touchLock) {
+            pendingTouches.copyFrom(batch)
+            hasPendingTouches = true
+        }
         callbacks.requestRender()
     }
 

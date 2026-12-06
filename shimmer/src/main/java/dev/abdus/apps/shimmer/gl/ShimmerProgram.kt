@@ -3,47 +3,21 @@ package dev.abdus.apps.shimmer.gl
 import android.opengl.GLES30
 
 class ShimmerProgram {
-    val handles: ShaderHandles
+    val program: Int = ShaderCompiler.buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+    val attribPosition: Int = GLES30.glGetAttribLocation(program, "aPosition")
+    val attribTexCoords: Int = GLES30.glGetAttribLocation(program, "aTexCoords")
     val uniforms: UniformCache
 
     init {
-        val vertexShader = ShaderCompiler.compile(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val fragmentShader = ShaderCompiler.compile(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
-        val program = ShaderCompiler.linkProgram(vertexShader, fragmentShader)
-
-        handles = ShaderHandles(
-            program = program,
-            attribPosition = GLES30.glGetAttribLocation(program, "aPosition"),
-            attribTexCoords = GLES30.glGetAttribLocation(program, "aTexCoords"),
-            uniformMvpMatrix = GLES30.glGetUniformLocation(program, "uMVPMatrix"),
-            uniformTexture0 = GLES30.glGetUniformLocation(program, "uTexture0"),
-            uniformTexture1 = GLES30.glGetUniformLocation(program, "uTexture1"),
-            uniformBlurMix = GLES30.glGetUniformLocation(program, "uBlurMix"),
-            uniformAlpha = GLES30.glGetUniformLocation(program, "uAlpha"),
-            uniformDuotoneLight = GLES30.glGetUniformLocation(program, "uDuotoneLightColor"),
-            uniformDuotoneDark = GLES30.glGetUniformLocation(program, "uDuotoneDarkColor"),
-            uniformDuotoneOpacity = GLES30.glGetUniformLocation(program, "uDuotoneOpacity"),
-            uniformDuotoneBlendMode = GLES30.glGetUniformLocation(program, "uDuotoneBlendMode"),
-            uniformDimAmount = GLES30.glGetUniformLocation(program, "uDimAmount"),
-            uniformGrainAmount = GLES30.glGetUniformLocation(program, "uGrainAmount"),
-            uniformGrainCount = GLES30.glGetUniformLocation(program, "uGrainCount"),
-            uniformTouchPointCount = GLES30.glGetUniformLocation(program, "uTouchPointCount"),
-            uniformTouchPoints = GLES30.glGetUniformLocation(program, "uTouchPoints"),
-            uniformTouchIntensities = GLES30.glGetUniformLocation(program, "uTouchIntensities"),
-            uniformAspectRatio = GLES30.glGetUniformLocation(program, "uAspectRatio"),
-            uniformTime = GLES30.glGetUniformLocation(program, "uTime")
-        )
-
         // Texture units never change, so bind the samplers once instead of per draw.
         GLES30.glUseProgram(program)
-        GLES30.glUniform1i(handles.uniformTexture0, 0)
-        GLES30.glUniform1i(handles.uniformTexture1, 1)
-
-        uniforms = UniformCache(handles)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uTexture0"), 0)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uTexture1"), 1)
+        uniforms = UniformCache(program)
     }
 
     fun release() {
-        GLES30.glDeleteProgram(handles.program)
+        GLES30.glDeleteProgram(program)
     }
 
     companion object {
@@ -81,7 +55,6 @@ class ShimmerProgram {
             uniform int uTouchPointCount;
             uniform vec3 uTouchPoints[MAX_FINGERS];
             uniform float uTouchIntensities[MAX_FINGERS];
-            uniform float uAspectRatio;
             uniform float uTime;
 
             in vec2 vTexCoords;

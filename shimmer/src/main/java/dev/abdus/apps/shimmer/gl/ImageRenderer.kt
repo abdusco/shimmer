@@ -90,7 +90,6 @@ class ImageRenderer {
         touchPoints: FloatArray,
         touchIntensities: FloatArray,
         touchPointCount: Int,
-        aspectRatio: Float,
         timeSeconds: Float,
     ) {
         if (textures.isEmpty || alpha <= 0f) return
@@ -101,7 +100,7 @@ class ImageRenderer {
         val hi = ceil(progress).toInt().coerceIn(0, keyframes)
         val mix = progress - lo
 
-        GLES30.glUseProgram(uniforms.handles.program)
+        GLES30.glUseProgram(uniforms.program)
         uniforms.setMvpMatrix(mvpMatrix)
         uniforms.setDuotoneColors(duotoneLightColor, duotoneDarkColor)
         uniforms.setDuotoneOpacity(duotoneOpacity)
@@ -109,7 +108,6 @@ class ImageRenderer {
         uniforms.setDimAmount(dimAmount)
         uniforms.setGrain(grainAmount, grainCountX, grainCountY)
         uniforms.setTouchPoints(touchPoints, touchIntensities, touchPointCount)
-        uniforms.setAspectRatio(aspectRatio)
         uniforms.setTime(timeSeconds)
         uniforms.setBlurMix(mix)
         uniforms.setAlpha(alpha)
