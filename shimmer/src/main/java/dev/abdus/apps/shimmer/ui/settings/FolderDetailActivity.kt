@@ -31,8 +31,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +53,7 @@ import dev.abdus.apps.shimmer.Actions
 import dev.abdus.apps.shimmer.ImageFolderRepository
 import dev.abdus.apps.shimmer.database.ImageEntry
 import dev.abdus.apps.shimmer.ui.ShimmerTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -166,7 +169,16 @@ fun FolderDetailScreen(
 
 @Composable
 private fun ImageItem(entry: ImageEntry, onClick: () -> Unit) {
-    var retryHash by remember { mutableStateOf(0) }
+    var retryHash by remember { mutableIntStateOf(0) }
+    var pendingRetry by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingRetry) {
+        if (pendingRetry && retryHash < 2) {
+            delay(500)
+            retryHash++
+            pendingRetry = false
+        }
+    }
 
     val context = LocalContext.current
     val aspectRatio = if (entry.width != null && entry.height != null && entry.width > 0 && entry.height > 0) {
@@ -206,8 +218,7 @@ private fun ImageItem(entry: ImageEntry, onClick: () -> Unit) {
                     .allowHardware(true)
                     .build(),
                 onError = {
-                    // Retry after a delay when error occurs
-                    retryHash++
+                    if (retryHash < 2) pendingRetry = true
                 },
                 contentDescription = null,
                 modifier = Modifier.fillMaxWidth(),
