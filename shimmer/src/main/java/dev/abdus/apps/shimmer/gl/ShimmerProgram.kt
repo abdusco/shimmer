@@ -50,8 +50,8 @@ class ShimmerProgram {
         private val VERTEX_SHADER = """
             #version 300 es
             uniform mat4 uMVPMatrix;
-            in vec4 aPosition;
-            in vec2 aTexCoords;
+            layout(location = 0) in vec4 aPosition;
+            layout(location = 1) in vec2 aTexCoords;
             out vec2 vTexCoords;
             out vec2 vPosition;
             void main() {

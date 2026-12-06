@@ -1,8 +1,10 @@
 package dev.abdus.apps.shimmer
 
+import android.graphics.Bitmap
 import android.opengl.GLES30
 import android.os.SystemClock
 import android.util.Log
+import dev.abdus.apps.shimmer.gl.GLBlur
 import dev.abdus.apps.shimmer.gl.GLWallpaperService
 import dev.abdus.apps.shimmer.gl.QuadMesh
 import dev.abdus.apps.shimmer.gl.ShimmerProgram
@@ -20,15 +22,15 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
     companion object {
         private const val TAG = "ShimmerRenderer"
 
-        // uTime is a float, which only carries ~7 significant digits. Feeding it raw uptime
-        // would drop the resolution below a frame after a few days of it, quantizing the
-        // noise animation, so wrap it hourly instead.
+        // uTime is a float (~7 significant digits); wrap hourly so noise animation stays smooth.
         private const val TIME_WRAP_MILLIS = 3_600_000L
     }
 
     private var currentImage = ImageRenderer()
     private var previousImage = ImageRenderer()
-    private var pendingImageSet: ImageSet? = null
+    private var pendingBitmap: Bitmap? = null
+    private var pendingBlurAmount = 0f
+    private var imageGeneration = 0
     private val pendingParallaxOffset = AtomicReference<Float?>(null)
     private val pendingTouches = AtomicReference<List<TouchData>?>(null)
 
@@ -46,7 +48,8 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
     private var surfaceDimensions = SurfaceDimensions(0, 0)
 
     private val quad = QuadMesh()
-    private lateinit var program: ShimmerProgram
+    private var program: ShimmerProgram? = null
+    private var blur: GLBlur? = null
 
     override fun onSurfaceCreated() {
         surfaceCreated = true
@@ -55,24 +58,22 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         GLES30.glClearColor(0f, 0f, 0f, 1f)
 
         try {
-            if (::program.isInitialized) {
-                program.release()
-            }
+            program?.release()
+            blur?.release()
             program = ShimmerProgram()
+            blur = GLBlur()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize shaders", e)
             return
         }
 
-        quad.init(program.handles.attribPosition, program.handles.attribTexCoords)
+        val handles = program!!.handles
+        quad.init(handles.attribPosition, handles.attribTexCoords)
 
-        // Restore current image texture if it was already set
-        val imageSet = animationController.targetRenderState.imageSet
-        if (!imageSet.original.isRecycled) {
-            currentImage.load(imageSet)
+        pendingBitmap?.let { bmp ->
+            pendingBitmap = null
+            setImage(bmp, pendingBlurAmount)
         }
-
-        pendingImageSet?.let { setImage(it); pendingImageSet = null }
         callbacks.onRendererReady()
     }
 
@@ -84,15 +85,11 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
     }
 
     override fun onDrawFrame() {
+        val activeProgram = program ?: return
         if (!surfaceCreated) return
 
-        pendingParallaxOffset.getAndSet(null)?.let { newParallax ->
-            viewportManager.setParallaxTarget(newParallax)
-        }
-
-        pendingTouches.getAndSet(null)?.let { newTouches ->
-            touchAnimator.setActiveTouches(newTouches)
-        }
+        pendingParallaxOffset.getAndSet(null)?.let { viewportManager.setParallaxTarget(it) }
+        pendingTouches.getAndSet(null)?.let { touchAnimator.setActiveTouches(it) }
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
 
@@ -116,8 +113,8 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         if (grain.enabled) {
             val grainSizePx = GrainSettings.GRAIN_SIZE_MIN_IMAGE_PX +
                 (GrainSettings.GRAIN_SIZE_MAX_IMAGE_PX - GrainSettings.GRAIN_SIZE_MIN_IMAGE_PX) * grain.scale
-            grainCountX = target.imageSet.width.toFloat() / grainSizePx
-            grainCountY = target.imageSet.height.toFloat() / grainSizePx
+            grainCountX = target.imageWidth.toFloat() / grainSizePx
+            grainCountY = target.imageHeight.toFloat() / grainSizePx
         }
         val grainAmount = if (grain.enabled) grain.amount else 0f
 
@@ -128,7 +125,7 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         if (imageAlpha < 1f) {
             viewportManager.previousMvp()?.let { prevMvp ->
                 previousImage.draw(
-                    program.uniforms, quad, prevMvp, blurPercent, 1f,
+                    activeProgram.uniforms, quad, prevMvp, blurPercent, 1f,
                     animationController.currentDuotoneLightColor,
                     animationController.currentDuotoneDarkColor,
                     duotoneOpacity, target.duotone.blendMode.value,
@@ -140,7 +137,7 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         }
 
         currentImage.draw(
-            program.uniforms, quad, mvp, blurPercent, imageAlpha,
+            activeProgram.uniforms, quad, mvp, blurPercent, imageAlpha,
             animationController.currentDuotoneLightColor,
             animationController.currentDuotoneDarkColor,
             duotoneOpacity, target.duotone.blendMode.value,
@@ -159,49 +156,90 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
     }
 
     fun updateSettings(
-        blurAmount: Float, dimAmount: Float, duotone: DuotoneSettings, grain: GrainSettings,
+        dimAmount: Float, duotone: DuotoneSettings, grain: GrainSettings,
         chromatic: ChromaticAberrationSettings, transitionDuration: Long,
     ) {
         setEffectTransitionDuration(transitionDuration.toInt())
         setUserDimAmount(dimAmount)
-        setDuotoneSettings(duotone.enabled, duotone.alwaysOn,
-            Duotone(duotone.lightColor, duotone.darkColor,
-                   if (duotone.enabled) 1f else 0f, duotone.blendMode))
+        setDuotoneSettings(
+            alwaysOn = duotone.alwaysOn,
+            duotone = Duotone(
+                duotone.lightColor,
+                duotone.darkColor,
+                if (duotone.enabled) 1f else 0f,
+                duotone.blendMode,
+            ),
+        )
         setGrainSettings(grain.enabled, grain.amount, grain.scale)
-        setChromaticAberrationSettings(chromatic.enabled, chromatic.intensity,
-                                      chromatic.fadeDurationMillis.toInt())
+        setChromaticAberrationSettings(
+            chromatic.enabled,
+            chromatic.intensity,
+            chromatic.fadeDurationMillis.toInt(),
+        )
     }
 
-    fun setImage(imageSet: ImageSet) {
-        if (!surfaceCreated) {
-            pendingImageSet = imageSet
+    /**
+     * Uploads [bitmap] and generates blur keyframes on the GPU, then recycles [bitmap]
+     * so no full-resolution bitmap is retained in heap RAM.
+     */
+    fun setImage(bitmap: Bitmap, blurAmount: Float) {
+        if (bitmap.isRecycled) return
+        val glBlur = blur
+        if (!surfaceCreated || glBlur == null) {
+            pendingBitmap?.let { if (!it.isRecycled) it.recycle() }
+            pendingBitmap = bitmap
+            pendingBlurAmount = blurAmount
             return
         }
 
         val previousAspect = currentImage.aspectRatio
 
-        // TRIPLE-BUFFER PREVENTION / MEMORY MANAGEMENT:
-        // If a transition was already in progress (e.g., A is fading out, B is fading in)
-        // and we receive a new image C, we must release A immediately.
-        //
-        // Technical Note: glDeleteTextures is asynchronous. When we call release() on A,
-        // the texture ID is invalidated for the CPU, but the OpenGL driver keeps the
-        // texture data alive in VRAM until the GPU finishes executing all pending
-        // draw commands that reference it. This prevents "tripling" our memory usage
-        // during rapid image changes while avoiding a crash mid-draw.
         if (animationController.imageTransitionAnimator.isRunning) {
             previousImage.release()
         }
         previousImage = currentImage
         currentImage = ImageRenderer().apply {
-            load(imageSet)
+            load(
+                bitmap = bitmap,
+                blurAmount = blurAmount,
+                blur = glBlur,
+                quad = quad,
+                surfaceWidth = surfaceDimensions.width,
+                surfaceHeight = surfaceDimensions.height,
+            )
         }
+        val imageWidth = bitmap.width
+        val imageHeight = bitmap.height
+        val aspectRatio = if (imageHeight == 0) 1f else imageWidth.toFloat() / imageHeight
+        bitmap.recycle()
 
-        viewportManager.setCurrentImageAspectRatio(imageSet.aspectRatio)
+        viewportManager.setCurrentImageAspectRatio(aspectRatio)
         viewportManager.setImageTransitionState(previousAspect)
 
+        imageGeneration++
         animationController.updateTargetState(
-            animationController.targetRenderState.copy(imageSet = imageSet)
+            animationController.targetRenderState.copy(
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
+                imageGeneration = imageGeneration,
+            ),
+        )
+        callbacks.requestRender()
+    }
+
+    /**
+     * Regenerates blur keyframes directly on the GPU from the currently uploaded sharp texture.
+     */
+    fun updateBlurAmount(blurAmount: Float) {
+        val glBlur = blur ?: return
+        if (!surfaceCreated || currentImage.isEmpty) return
+
+        currentImage.reBlur(
+            blurAmount = blurAmount,
+            blur = glBlur,
+            quad = quad,
+            surfaceWidth = surfaceDimensions.width,
+            surfaceHeight = surfaceDimensions.height,
         )
         callbacks.requestRender()
     }
@@ -210,19 +248,19 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
 
     fun setUserDimAmount(amount: Float) {
         animationController.updateTargetState(
-            animationController.targetRenderState.copy(dimAmount = amount)
+            animationController.targetRenderState.copy(dimAmount = amount),
         )
     }
 
-    fun setDuotoneSettings(enabled: Boolean, alwaysOn: Boolean, duotone: Duotone) {
+    fun setDuotoneSettings(alwaysOn: Boolean, duotone: Duotone) {
         animationController.updateTargetState(
-            animationController.targetRenderState.copy(duotone = duotone, duotoneAlwaysOn = alwaysOn)
+            animationController.targetRenderState.copy(duotone = duotone, duotoneAlwaysOn = alwaysOn),
         )
     }
 
     fun setGrainSettings(enabled: Boolean, amount: Float, scale: Float) {
         animationController.updateTargetState(
-            animationController.targetRenderState.copy(grain = GrainSettings(enabled, amount, scale))
+            animationController.targetRenderState.copy(grain = GrainSettings(enabled, amount, scale)),
         )
     }
 
@@ -230,10 +268,10 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
         val newSettings = ChromaticAberrationSettings(
             enabled = enabled,
             intensity = intensity.coerceIn(0f, 1f),
-            fadeDurationMillis = fadeMs.toLong()
+            fadeDurationMillis = fadeMs.toLong(),
         )
         animationController.updateTargetState(
-            animationController.targetRenderState.copy(chromaticAberration = newSettings)
+            animationController.targetRenderState.copy(chromaticAberration = newSettings),
         )
         touchAnimator.setSettings(newSettings)
         callbacks.requestRender()
@@ -263,12 +301,17 @@ class ShimmerRenderer(private val callbacks: Callbacks) : GLWallpaperService.Ren
 
     override fun onSurfaceDestroyed() {
         quad.release()
-        if (::program.isInitialized) program.release()
+        program?.release()
+        program = null
+        blur?.release()
+        blur = null
         previousImage.release()
         currentImage.release()
+        pendingBitmap?.let { if (!it.isRecycled) it.recycle() }
+        pendingBitmap = null
         surfaceCreated = false
     }
 
     fun isAnimating() = animationController.blurAmountAnimator.isRunning ||
-                       animationController.imageTransitionAnimator.isRunning
+        animationController.imageTransitionAnimator.isRunning
 }

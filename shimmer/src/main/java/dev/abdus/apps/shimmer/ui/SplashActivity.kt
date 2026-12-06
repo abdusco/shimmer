@@ -30,7 +30,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.abdus.apps.shimmer.DUOTONE_PRESETS
 import dev.abdus.apps.shimmer.Duotone
-import dev.abdus.apps.shimmer.ImageSet
 import dev.abdus.apps.shimmer.R
 import dev.abdus.apps.shimmer.ShimmerRenderer
 import dev.abdus.apps.shimmer.WallpaperUtil
@@ -86,9 +85,8 @@ class SplashActivity : ComponentActivity() {
                 inSampleSize = 2
             })
             bitmap?.let {
-                val payload = ImageSet(original = it)
                 surfaceView.queueEvent {
-                    renderer.setImage(payload)
+                    renderer.setImage(it, 0f)
                 }
             }
         }.start()
@@ -108,7 +106,6 @@ class SplashActivity : ComponentActivity() {
 
         surfaceView.queueEvent {
             renderer.setDuotoneSettings(
-                enabled = true,
                 alwaysOn = true,  // Always show duotone in splash
                 duotone = Duotone(
                     lightColor = preset.lightColor,

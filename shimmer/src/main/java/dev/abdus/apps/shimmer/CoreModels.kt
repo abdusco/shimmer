@@ -1,6 +1,5 @@
 package dev.abdus.apps.shimmer
 
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.animation.DecelerateInterpolator
 import kotlinx.serialization.Serializable
@@ -8,17 +7,11 @@ import kotlinx.serialization.Serializable
 /**
  * Represents the target state of the wallpaper.
  * All user-configurable properties should be here.
- *
- * @property imageSet The image set with original and blurred versions
- * @property blurPercent Normalized blur amount (0.0 = no blur, 1.0 = full blur)
- * @property dimAmount Dim overlay amount (0.0 = no dimming, 1.0 = full dimming)
- * @property duotone Duotone color effect configuration
- * @property duotoneAlwaysOn Whether duotone is always visible (true) or only when blurred (false)
- * @property grain Film grain overlay settings
- * @property chromaticAberration Chromatic aberration effect settings
  */
 data class RenderState(
-    val imageSet: ImageSet,
+    val imageWidth: Int,
+    val imageHeight: Int,
+    val imageGeneration: Int,
     val blurPercent: Float,
     val dimAmount: Float,
     val duotone: Duotone,
@@ -60,25 +53,6 @@ data class TouchPoint(
     val fadeAnimator: TickingFloatAnimator = TickingFloatAnimator(500, DecelerateInterpolator())
 )
 
-
-/**
- * Represents a processed image and its blur keyframes.
- */
-data class ImageSet(
-    val original: Bitmap,
-    val blurred: List<Bitmap> = emptyList(),
-    val blurRadii: List<Float> = emptyList(),
-    val id: String = "",
-    val width: Int = original.width,
-    val height: Int = original.height,
-) {
-    val aspectRatio: Float = if (height == 0) 1f else width.toFloat() / height
-}
-
-fun ImageSet.recycleAll() {
-    if (!original.isRecycled) original.recycle()
-    blurred.forEach { if (!it.isRecycled) it.recycle() }
-}
 
 /**
  * Represents surface dimensions with width, height, and computed aspect ratio.

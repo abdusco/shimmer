@@ -39,12 +39,6 @@ object TextureLoader {
         return handle[0]
     }
 
-    // Upload bitmap data to existing texture
-    fun upload(textureId: Int, bitmap: Bitmap) {
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
-        GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, bitmap)
-    }
-
     private fun setDefaultParameters() {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)

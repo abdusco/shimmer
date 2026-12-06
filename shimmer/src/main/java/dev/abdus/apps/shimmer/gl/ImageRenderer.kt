@@ -1,39 +1,76 @@
 package dev.abdus.apps.shimmer
 
+import android.graphics.Bitmap
 import android.opengl.GLES30
+import dev.abdus.apps.shimmer.gl.GLBlur
 import dev.abdus.apps.shimmer.gl.QuadMesh
 import dev.abdus.apps.shimmer.gl.TextureArray
+import dev.abdus.apps.shimmer.gl.TextureLoader
 import dev.abdus.apps.shimmer.gl.UniformCache
 import kotlin.math.ceil
 import kotlin.math.floor
 
 class ImageRenderer {
     private val textures = TextureArray()
-    private var loadedHash = 0
+    var width = 0
+        private set
+    var height = 0
+        private set
 
     val aspectRatio: Float get() = textures.aspectRatio
     val isEmpty: Boolean get() = textures.isEmpty
 
-    fun load(imageSet: ImageSet) {
-        val newHash = imageSet.hashCode()
-        if (loadedHash == newHash && !textures.isEmpty) return
+    fun load(
+        bitmap: Bitmap,
+        blurAmount: Float,
+        blur: GLBlur,
+        quad: QuadMesh,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+    ) {
+        if (bitmap.isRecycled) return
 
-        if (imageSet.original.isRecycled) return
+        val origTex = TextureLoader.load(bitmap)
+        val blurred = blur.generateLevels(
+            sourceTex = origTex,
+            srcWidth = bitmap.width,
+            srcHeight = bitmap.height,
+            blurAmount = blurAmount,
+            quad = quad,
+            restoreWidth = surfaceWidth,
+            restoreHeight = surfaceHeight,
+        )
 
-        val bitmaps = listOf(imageSet.original) + imageSet.blurred
-        val newAspect = imageSet.width.toFloat() / imageSet.height
+        val allHandles = IntArray(1 + blurred.size)
+        allHandles[0] = origTex
+        blurred.copyInto(allHandles, destinationOffset = 1)
 
-        val needsRealloc = textures.isEmpty ||
-                kotlin.math.abs(textures.aspectRatio - newAspect) >= 0.001f ||
-                textures.size != bitmaps.size
+        width = bitmap.width
+        height = bitmap.height
+        val aspect = if (height == 0) 1f else width.toFloat() / height
+        textures.set(allHandles, aspect)
+    }
 
-        if (needsRealloc) {
-            textures.allocate(bitmaps)
-        } else {
-            textures.upload(bitmaps)
-        }
+    fun reBlur(
+        blurAmount: Float,
+        blur: GLBlur,
+        quad: QuadMesh,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+    ) {
+        val sourceTex = textures.sourceHandle
+        if (sourceTex == 0 || width <= 0 || height <= 0) return
 
-        loadedHash = newHash
+        val blurred = blur.generateLevels(
+            sourceTex = sourceTex,
+            srcWidth = width,
+            srcHeight = height,
+            blurAmount = blurAmount,
+            quad = quad,
+            restoreWidth = surfaceWidth,
+            restoreHeight = surfaceHeight,
+        )
+        textures.replaceBlurred(blurred)
     }
 
     fun draw(
@@ -65,10 +102,17 @@ class ImageRenderer {
         val mix = progress - lo
 
         GLES30.glUseProgram(uniforms.handles.program)
-        setUniforms(uniforms, mvpMatrix, duotoneLightColor, duotoneDarkColor, duotoneOpacity,
-                    duotoneBlendMode, dimAmount, grainAmount, grainCountX, grainCountY,
-                    touchPoints, touchIntensities, touchPointCount, aspectRatio, timeSeconds,
-                    mix, alpha)
+        uniforms.setMvpMatrix(mvpMatrix)
+        uniforms.setDuotoneColors(duotoneLightColor, duotoneDarkColor)
+        uniforms.setDuotoneOpacity(duotoneOpacity)
+        uniforms.setDuotoneBlendMode(duotoneBlendMode)
+        uniforms.setDimAmount(dimAmount)
+        uniforms.setGrain(grainAmount, grainCountX, grainCountY)
+        uniforms.setTouchPoints(touchPoints, touchIntensities, touchPointCount)
+        uniforms.setAspectRatio(aspectRatio)
+        uniforms.setTime(timeSeconds)
+        uniforms.setBlurMix(mix)
+        uniforms.setAlpha(alpha)
 
         textures.bind(lo, 0)
         textures.bind(hi, 1)
@@ -76,37 +120,9 @@ class ImageRenderer {
         quad.draw()
     }
 
-    private fun setUniforms(
-        u: UniformCache,
-        mvp: FloatArray,
-        duotoneLightColor: Int,
-        duotoneDarkColor: Int,
-        duotoneOpacity: Float,
-        duotoneBlendMode: Int,
-        dim: Float,
-        grainAmount: Float,
-        grainCountX: Float,
-        grainCountY: Float,
-        touchPoints: FloatArray,
-        touchIntensities: FloatArray,
-        touchPointCount: Int,
-        aspectRatio: Float,
-        timeSeconds: Float,
-        blurMix: Float,
-        alpha: Float
-    ) {
-        u.setMvpMatrix(mvp)
-        u.setDuotoneColors(duotoneLightColor, duotoneDarkColor)
-        u.setDuotoneOpacity(duotoneOpacity)
-        u.setDuotoneBlendMode(duotoneBlendMode)
-        u.setDimAmount(dim)
-        u.setGrain(grainAmount, grainCountX, grainCountY)
-        u.setTouchPoints(touchPoints, touchIntensities, touchPointCount)
-        u.setAspectRatio(aspectRatio)
-        u.setTime(timeSeconds)
-        u.setBlurMix(blurMix)
-        u.setAlpha(alpha)
+    fun release() {
+        textures.release()
+        width = 0
+        height = 0
     }
-
-    fun release() = textures.release()
 }

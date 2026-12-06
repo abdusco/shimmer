@@ -2,7 +2,6 @@ package dev.abdus.apps.shimmer
 
 import android.graphics.Color
 import android.view.animation.DecelerateInterpolator
-import androidx.core.graphics.createBitmap
 
 class AnimationController(private var durationMillis: Int = 1000) {
     var targetRenderState: RenderState
@@ -44,21 +43,23 @@ class AnimationController(private var durationMillis: Int = 1000) {
 
     init {
         val defaultState = RenderState(
-            imageSet = ImageSet(original = createBitmap(1, 1)), // Placeholder
+            imageWidth = 1,
+            imageHeight = 1,
+            imageGeneration = 0,
             blurPercent = 0f,
             dimAmount = 0f,
             duotone = Duotone(
-                lightColor = Color.WHITE, // From WallpaperPreferences.DEFAULT_DUOTONE_LIGHT
-                darkColor = Color.BLACK, // From WallpaperPreferences.DEFAULT_DUOTONE_DARK
+                lightColor = Color.WHITE,
+                darkColor = Color.BLACK,
                 opacity = 0f,
                 blendMode = DuotoneBlendMode.NORMAL
             ),
             duotoneAlwaysOn = false,
-            grain = GrainSettings(), // Film grain off by default
+            grain = GrainSettings(),
             chromaticAberration = ChromaticAberrationSettings(
-                enabled = true, // From WallpaperPreferences.DEFAULT_CHROMATIC_ABERRATION_ENABLED
-                intensity = 0.5f, // From WallpaperPreferences.DEFAULT_CHROMATIC_ABERRATION_INTENSITY
-                fadeDurationMillis = 500L // From WallpaperPreferences.DEFAULT_CHROMATIC_ABERRATION_FADE_DURATION
+                enabled = true,
+                intensity = 0.5f,
+                fadeDurationMillis = 500L
             ),
         )
         targetRenderState = defaultState
@@ -136,28 +137,15 @@ class AnimationController(private var durationMillis: Int = 1000) {
         }
 
         // Image transition: animate all image changes (fade in from black or crossfade)
-        if (oldTarget.imageSet != newTarget.imageSet) { // Object reference check
-            // FIX: If the ImageSet object actually changed (new blur levels generated),
-            // we MUST start from 0f because currentImage is a brand new texture object.
-            // If we start from 'progress' (e.g. 0.9), the new blur snaps in nearly instantly.
+        if (oldTarget.imageGeneration != newTarget.imageGeneration) {
             imageTransitionAnimator.start(startValue = 0f, endValue = 1f)
         }
-
     }
 
     // Public methods to immediately set state (for initial preference load)
     fun setRenderStateImmediately(newState: RenderState) {
         targetRenderState = newState
         applyStateImmediately(newState)
-    }
-
-    fun setDuotoneColorsImmediately(lightColor: Int, darkColor: Int) {
-        fromDuotoneLightColor = lightColor
-        toDuotoneLightColor = lightColor
-        currentDuotoneLightColor = lightColor
-        fromDuotoneDarkColor = darkColor
-        toDuotoneDarkColor = darkColor
-        currentDuotoneDarkColor = darkColor
     }
 
     fun tick(): Boolean {

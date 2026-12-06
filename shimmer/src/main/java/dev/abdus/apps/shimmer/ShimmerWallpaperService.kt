@@ -54,7 +54,6 @@ class ShimmerWallpaperService : GLWallpaperService() {
             },
         )
 
-        private var cachedImageSet: ImageSet? = null
         private var pendingImageUri: Uri? = null
         private var imageLoadingJob: kotlinx.coroutines.Job? = null
         private var imageCycleJob: kotlinx.coroutines.Job? = null
@@ -125,7 +124,6 @@ class ShimmerWallpaperService : GLWallpaperService() {
                     key == WallpaperPreferences.KEY_EFFECT_TRANSITION_DURATION
                 ) {
                     r.updateSettings(
-                        blurAmount = preferences.getBlurAmount(),
                         dimAmount = preferences.getDimAmount(),
                         duotone = preferences.getDuotoneSettings(),
                         grain = preferences.getGrainSettings(),
@@ -175,16 +173,10 @@ class ShimmerWallpaperService : GLWallpaperService() {
             rendererReady = true
             syncRendererSettings(null)
 
-            val cached = cachedImageSet
-            if (cached != null) {
-                queueEvent { renderer?.setImage(cached) }
-                return
-            }
-
             scope.launch {
-                val lastUri = folderRepository.getCurrentImageUri()
-                val uriToLoad = if (lastUri != null && folderRepository.isImageUriValid(lastUri)) {
-                    lastUri
+                val candidate = currentImageUri ?: folderRepository.getCurrentImageUri()
+                val uriToLoad = if (candidate != null && folderRepository.isImageUriValid(candidate)) {
+                    candidate
                 } else {
                     folderRepository.nextImageUri()
                 }
@@ -199,17 +191,9 @@ class ShimmerWallpaperService : GLWallpaperService() {
         }
 
         private fun reBlurCurrentImage() {
-            val uri = currentImageUri
-            scope.launch(Dispatchers.IO) {
-                val newSet = if (uri != null) {
-                    imageLoader.loadFromUri(uri, preferences.getBlurAmount())
-                } else {
-                    imageLoader.loadDefault(preferences.getBlurAmount())
-                }
-
-                if (newSet != null) {
-                    updateActiveImageSet(newSet, uri)
-                }
+            val blurAmount = preferences.getBlurAmount()
+            queueEvent {
+                renderer?.updateBlurAmount(blurAmount)
             }
         }
 
@@ -223,41 +207,38 @@ class ShimmerWallpaperService : GLWallpaperService() {
             imageLoadingJob?.cancel()
 
             imageLoadingJob = scope.launch {
-                val blurAmount = preferences.getBlurAmount()
-                val newSet = imageLoader.loadFromUri(uri, blurAmount)
+                val bitmap = imageLoader.loadFromUri(uri)
 
-                if (isActive && newSet != null) {
-                    updateActiveImageSet(newSet, uri)
+                if (isActive && bitmap != null) {
+                    updateActiveImage(bitmap, uri)
                 } else {
-                    newSet?.original?.recycle()
-                    newSet?.blurred?.forEach { it.recycle() }
+                    bitmap?.recycle()
                 }
             }
         }
-
 
         private fun loadDefaultImage() {
             imageLoadingJob?.cancel()
             imageLoadingJob = scope.launch {
-                val newSet = imageLoader.loadDefault(preferences.getBlurAmount())
-                if (isActive && newSet != null) {
-                    updateActiveImageSet(newSet, null)
+                val bitmap = imageLoader.loadDefault()
+                if (isActive && bitmap != null) {
+                    updateActiveImage(bitmap, null)
                 } else {
-                    newSet?.original?.recycle()
-                    newSet?.blurred?.forEach { it.recycle() }
+                    bitmap?.recycle()
                 }
             }
         }
 
-        private fun updateActiveImageSet(newSet: ImageSet, uri: Uri?) {
-            val oldSet = cachedImageSet
-            cachedImageSet = newSet
+        private fun updateActiveImage(bitmap: android.graphics.Bitmap, uri: Uri?) {
             currentImageUri = uri
+            val blurAmount = preferences.getBlurAmount()
 
             queueEvent {
-                renderer?.setImage(newSet)
-                scope.launch(Dispatchers.Default) {
-                    oldSet?.recycleAll()
+                val r = renderer
+                if (r != null) {
+                    r.setImage(bitmap, blurAmount)
+                } else {
+                    bitmap.recycle()
                 }
             }
         }
@@ -283,11 +264,10 @@ class ShimmerWallpaperService : GLWallpaperService() {
                     }
 
                     try {
-                        val blurAmount = preferences.getBlurAmount()
-                        val newSet = imageLoader.loadFromUri(nextUri, blurAmount)
+                        val bitmap = imageLoader.loadFromUri(nextUri)
                             ?: throw java.io.FileNotFoundException("Failed to load bitmap")
 
-                        updateActiveImageSet(newSet, nextUri)
+                        updateActiveImage(bitmap, nextUri)
                         cycleScheduler.resetTimer()
                         return@launch
                     } catch (e: Exception) {
@@ -296,7 +276,7 @@ class ShimmerWallpaperService : GLWallpaperService() {
                         attempts++
                     }
                 }
-                
+
                 if (attempts >= 5) {
                     Log.w(TAG, "Failed to find a valid image after 5 attempts, loading default")
                     loadDefaultImage()
@@ -476,7 +456,6 @@ class ShimmerWallpaperService : GLWallpaperService() {
             scope.cancel()
             blurTimeoutHandler.removeCallbacks(blurTimeoutRunnable)
             super.onDestroy()
-            cachedImageSet?.recycleAll()
         }
     }
 }

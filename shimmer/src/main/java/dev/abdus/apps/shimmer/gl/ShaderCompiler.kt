@@ -47,4 +47,10 @@ object ShaderCompiler {
 
         return program
     }
+
+    fun buildProgram(vertexSource: String, fragmentSource: String): Int =
+        linkProgram(
+            compile(GLES30.GL_VERTEX_SHADER, vertexSource),
+            compile(GLES30.GL_FRAGMENT_SHADER, fragmentSource),
+        )
 }

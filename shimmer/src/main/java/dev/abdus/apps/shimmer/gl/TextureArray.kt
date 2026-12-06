@@ -1,6 +1,5 @@
 package dev.abdus.apps.shimmer.gl
 
-import android.graphics.Bitmap
 import android.opengl.GLES30
 
 class TextureArray {
@@ -10,32 +9,24 @@ class TextureArray {
 
     val isEmpty: Boolean get() = handles.isEmpty()
     val size: Int get() = handles.size
+    val sourceHandle: Int get() = if (handles.isNotEmpty()) handles[0] else 0
 
-    fun allocate(bitmaps: List<Bitmap>) {
+    fun set(newHandles: IntArray, aspectRatio: Float) {
         release()
-
-        require(bitmaps.isNotEmpty()) { "Cannot allocate empty texture array" }
-        require(bitmaps.all { !it.isRecycled }) { "Cannot upload recycled bitmap" }
-
-        val first = bitmaps.first()
-        aspectRatio = first.width.toFloat() / first.height
-        handles = IntArray(bitmaps.size)
-
-        bitmaps.forEachIndexed { i, bitmap ->
-            handles[i] = TextureLoader.allocate(bitmap.width, bitmap.height)
-            TextureLoader.upload(handles[i], bitmap)
-        }
-
+        handles = newHandles
+        this.aspectRatio = aspectRatio
         GLES30.glFlush()
     }
 
-    fun upload(bitmaps: List<Bitmap>) {
-        require(bitmaps.size == handles.size) { "Bitmap count mismatch" }
-
-        bitmaps.forEachIndexed { i, bitmap ->
-            TextureLoader.upload(handles[i], bitmap)
+    fun replaceBlurred(blurredHandles: IntArray) {
+        if (handles.isEmpty()) return
+        if (handles.size > 1) {
+            GLES30.glDeleteTextures(handles.size - 1, handles, 1)
         }
-
+        val next = IntArray(1 + blurredHandles.size)
+        next[0] = handles[0]
+        blurredHandles.copyInto(next, destinationOffset = 1)
+        handles = next
         GLES30.glFlush()
     }
 
