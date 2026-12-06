@@ -54,7 +54,7 @@ jobs:
 
       - name: Generate changelog
         run: |
-          ./.github/scripts/generate_changelog.sh > CHANGELOG.txt
+          ./.github/scripts/generate_changelog.sh "${{ github.event.release.tag_name }}" > CHANGELOG.txt
           echo "Generated CHANGELOG.txt"
 
       - name: Build Release APK
@@ -80,7 +80,7 @@ jobs:
           path: shimmer/build/outputs/apk/release/shimmer-${{ steps.version.outputs.version_name }}.apk
 
       - name: Upload APK to Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
           body_path: CHANGELOG.txt
           files: shimmer/build/outputs/apk/release/shimmer-${{ steps.version.outputs.version_name }}.apk
