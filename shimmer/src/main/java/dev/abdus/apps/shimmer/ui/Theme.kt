@@ -11,6 +11,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 
 private val lightScheme = lightColorScheme(
     primary = Color(0xFF67548E),
@@ -88,10 +90,28 @@ private val darkScheme = darkColorScheme(
     surfaceContainerHighest = Color(0xFF36343A),
 )
 
+private val defaultTypography = Typography()
+private val shimmerTypography = defaultTypography.copy(
+    headlineLarge = defaultTypography.headlineLarge.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp,
+    ),
+    headlineMedium = defaultTypography.headlineMedium.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.25).sp,
+    ),
+    titleMedium = defaultTypography.titleMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+    ),
+    labelMedium = defaultTypography.labelMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+    ),
+)
+
 @Composable
 fun ShimmerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = when {
@@ -105,7 +125,7 @@ fun ShimmerTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = Typography(),
+        typography = shimmerTypography,
         content = content,
     )
 }

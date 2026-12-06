@@ -6,16 +6,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,20 +46,29 @@ private val GESTURE_ACTION_OPTIONS = listOf(
 
 @Composable
 fun GesturesTab(
-    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues,
     settings: GestureSettings,
     onSetGestureAction: (TapGesture, GestureAction) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = settingsContentPadding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            SettingsCard(
+            TabHeader(
                 title = "Gestures",
-                description = "Use multi-touch gestures to perform quick actions on the wallpaper",
+                subtitle = "Multi-touch shortcuts on the wallpaper",
+            )
+        }
+        item {
+            SettingsCard(
+                title = "Tap Actions",
+                description = "Assign quick actions to tap gestures",
                 iconVector = Icons.Outlined.TouchApp,
+                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
                 GestureActionRow(
                     title = "Triple tap (1 finger)",
@@ -89,29 +103,43 @@ private fun GestureActionRow(
     val actionLabel = remember(action) { GESTURE_ACTION_OPTIONS.firstOrNull { it.first == action }?.second ?: "None" }
     var expanded by remember { mutableStateOf(false) }
 
-    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Icon(iconPainter, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Icon(iconPainter, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.size(10.dp))
+                Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.size(8.dp))
-            Text(text = title, style = MaterialTheme.typography.bodyMedium)
-        }
-        Spacer(Modifier.size(8.dp))
-        Box {
-            TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(actionLabel, style = MaterialTheme.typography.labelLarge)
-                Icon(
-                    if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Box {
+                FilledTonalButton(
+                    onClick = { expanded = true },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                ) {
+                    Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+                    Icon(
+                        if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                SelectionDropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    options = GESTURE_ACTION_OPTIONS,
+                    selected = action,
+                    onSelect = onActionChange,
                 )
             }
-            SelectionDropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-                options = GESTURE_ACTION_OPTIONS,
-                selected = action,
-                onSelect = onActionChange,
-            )
         }
     }
 }

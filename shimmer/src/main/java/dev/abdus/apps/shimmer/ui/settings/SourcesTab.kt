@@ -20,20 +20,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material3.Button
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -70,20 +71,29 @@ private val CYCLE_INTERVAL_OPTIONS = listOf(
 
 @Composable
 fun SourcesTab(
-    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues,
     state: SettingsUiState,
     viewModel: SettingsViewModel,
+    modifier: Modifier = Modifier,
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = settingsContentPadding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item {
+            TabHeader(
+                title = "Sources",
+                subtitle = "Active wallpaper, folders & cycling",
+            )
+        }
         item {
             CurrentWallpaperCard(
                 wallpaperUri = state.currentWallpaperUri,
                 wallpaperName = state.currentWallpaperName,
                 onViewImage = viewModel::viewCurrentWallpaper,
+                onNextWallpaper = viewModel::requestNextWallpaper,
+                onAddToFavorites = viewModel::addCurrentToFavorites,
                 onViewHistory = viewModel::navigateToHistory,
             )
         }
@@ -108,10 +118,16 @@ private fun CurrentWallpaperCard(
     wallpaperUri: Uri?,
     wallpaperName: String?,
     onViewImage: () -> Unit,
+    onNextWallpaper: () -> Unit,
+    onAddToFavorites: () -> Unit,
     onViewHistory: () -> Unit,
 ) {
-    ElevatedCard(shape = RoundedCornerShape(16.dp), onClick = onViewImage) {
-        Box(modifier = Modifier.fillMaxWidth().height(360.dp)) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        onClick = onViewImage,
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().height(340.dp)) {
             AnimatedContent(
                 targetState = wallpaperUri,
                 transitionSpec = { fadeIn(tween(750)) togetherWith fadeOut(tween(750)) },
@@ -136,31 +152,52 @@ private fun CurrentWallpaperCard(
                 }
             }
 
-            IconButton(
-                onClick = onViewHistory,
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = Color.Black.copy(alpha = 0.5f),
-                    contentColor = Color.White,
-                ),
+            // Frosted quick-action pill cluster
+            Surface(
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.48f),
+                contentColor = Color.White,
             ) {
-                Icon(Icons.Default.History, contentDescription = "Wallpaper history")
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onAddToFavorites) {
+                        Icon(Icons.Rounded.FavoriteBorder, contentDescription = "Add to favorites")
+                    }
+                    IconButton(onClick = onNextWallpaper) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next wallpaper")
+                    }
+                    IconButton(onClick = onViewHistory) {
+                        Icon(Icons.Rounded.History, contentDescription = "Wallpaper history")
+                    }
+                }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                    .padding(16.dp),
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
             ) {
-                Text(
-                    text = wallpaperName ?: "No wallpaper",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = wallpaperName ?: "No wallpaper",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (wallpaperUri != null) {
+                        Text(
+                            text = "Tap to view full image",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.75f),
+                        )
+                    }
+                }
             }
         }
     }
@@ -175,15 +212,27 @@ private fun ImageSourcesSection(
 ) {
     SettingsCard(
         title = "Image Sources",
-        description = "Manage the folders from which images are sourced for the wallpaper",
+        description = "Folders supplying images for your wallpaper",
         iconVector = Icons.Default.Folder,
-        actionSlot = { Button(onClick = onOpenFolderSelection) { Text("Manage") } },
+        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+        actionSlot = {
+            FilledTonalButton(onClick = onOpenFolderSelection, shape = CircleShape) {
+                Text("Manage")
+            }
+        },
     ) {
         if (imageFolders.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(200.dp), Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Folder, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("No folders selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(
+                modifier = Modifier.fillMaxWidth().height(160.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Folder, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("No folders selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         } else {
@@ -191,28 +240,55 @@ private fun ImageSourcesSection(
             HorizontalMultiBrowseCarousel(
                 state = carouselState,
                 preferredItemWidth = 180.dp,
-                itemSpacing = 8.dp,
+                itemSpacing = 10.dp,
                 modifier = Modifier.fillMaxWidth().height(180.dp),
             ) { index ->
                 val folder = imageFolders[index]
                 val filter = remember(folder.enabled) {
                     if (folder.enabled) null else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
                 }
-                Surface(
-                    modifier = Modifier.maskClip(MaterialTheme.shapes.large).clickable { onFolderClick(folder.id, folder.displayName) },
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .maskClip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onFolderClick(folder.id, folder.displayName) },
                 ) {
                     if (folder.thumbnailUri != null) {
                         AsyncImage(
                             model = folder.thumbnailUri,
-                            contentDescription = null,
+                            contentDescription = folder.displayName,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                             colorFilter = filter,
                         )
                     } else {
                         Box(Modifier.fillMaxSize(), Alignment.Center) {
-                            Icon(Icons.Default.Folder, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Default.Folder, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = folder.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (folder.imageCount == 1) "1 image" else "${folder.imageCount} images",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -230,18 +306,27 @@ private fun ImageCycleSection(
     val selectedLabel = CYCLE_INTERVAL_OPTIONS[sliderIndex].second
 
     SettingsCard(
-        title = "Image cycling",
-        description = "Automatically cycle through images at regular intervals",
+        title = "Image Cycling",
+        description = "Automatically rotate wallpapers on a schedule",
         iconVector = Icons.Outlined.SwapHoriz,
+        iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
         actionSlot = {
             Switch(checked = settings.enabled, onCheckedChange = { onUpdate(settings.copy(enabled = it)) })
         },
     ) {
         AnimatedVisibility(visible = settings.enabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Timer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Cycle every", style = MaterialTheme.typography.bodyMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Timer, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Cycle every", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    ValuePill(text = selectedLabel)
                 }
                 Slider(
                     value = sliderIndex.toFloat(),
@@ -251,12 +336,6 @@ private fun ImageCycleSection(
                     },
                     valueRange = 0f..CYCLE_INTERVAL_OPTIONS.lastIndex.toFloat(),
                     steps = (CYCLE_INTERVAL_OPTIONS.size - 2).coerceAtLeast(0),
-                )
-                Text(
-                    "Next cycle in $selectedLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
         }

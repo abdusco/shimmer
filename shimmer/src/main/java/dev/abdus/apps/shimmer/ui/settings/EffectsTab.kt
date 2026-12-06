@@ -1,21 +1,25 @@
 package dev.abdus.apps.shimmer.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Brightness4
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
@@ -23,12 +27,12 @@ import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -36,16 +40,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.abdus.apps.shimmer.DUOTONE_PRESETS
 import dev.abdus.apps.shimmer.DuotoneBlendMode
+import dev.abdus.apps.shimmer.DuotonePreset
 import dev.abdus.apps.shimmer.DuotoneSettings
 import dev.abdus.apps.shimmer.R
 import dev.abdus.apps.shimmer.WallpaperPreferences
@@ -58,9 +66,10 @@ private val BLEND_MODE_OPTIONS = listOf(
 
 @Composable
 fun EffectsTab(
-    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues,
     state: SettingsUiState,
     preferences: WallpaperPreferences,
+    modifier: Modifier = Modifier,
 ) {
     var localBlurAmount by remember(state.blurAmount) { mutableFloatStateOf(state.blurAmount) }
 
@@ -70,14 +79,22 @@ fun EffectsTab(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = settingsContentPadding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
+            TabHeader(
+                title = "Effects",
+                subtitle = "Blur, film grain, duotone & motion",
+            )
+        }
+        item {
             SettingsCard(
                 title = "Image Effects",
-                description = "Adjust blur and dim effects applied to the wallpaper",
+                description = "Blur, dimming, and transition speed",
                 iconVector = Icons.Outlined.Image,
+                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
                 PercentSlider(
                     title = "Blur amount",
@@ -94,7 +111,7 @@ fun EffectsTab(
                     steps = 19,
                 )
                 DurationSlider(
-                    title = "Effect transition duration",
+                    title = "Transition duration",
                     durationMillis = state.effectTransitionDurationMillis,
                     onDurationChange = preferences::setEffectTransitionDurationMillis,
                     durationRange = 0L..3000L,
@@ -105,11 +122,17 @@ fun EffectsTab(
         }
 
         item {
+            DuotoneSection(state.duotoneSettings, preferences::setDuotoneSettings)
+        }
+
+        item {
             val grain = state.grainSettings
             SettingsCard(
-                title = "Film grain",
-                description = "Add a film grain texture effect to give images a vintage film look",
+                title = "Film Grain",
+                description = "Vintage analog grain texture",
                 iconPainter = painterResource(R.drawable.icon_grain),
+                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                 actionSlot = {
                     Switch(checked = grain.enabled, onCheckedChange = { preferences.setGrainSettings(grain.copy(enabled = it)) })
                 },
@@ -136,15 +159,13 @@ fun EffectsTab(
         }
 
         item {
-            DuotoneSection(state.duotoneSettings, preferences::setDuotoneSettings)
-        }
-
-        item {
             val ca = state.chromaticAberration
             SettingsCard(
-                title = "Chromatic aberration",
-                description = "Create a colorful distortion effect when touching the wallpaper",
+                title = "Chromatic Aberration",
+                description = "Colorful RGB split when touching the wallpaper",
                 iconVector = Icons.Outlined.RemoveRedEye,
+                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                 actionSlot = {
                     Switch(checked = ca.enabled, onCheckedChange = { preferences.setChromaticAberrationSettings(ca.copy(enabled = it)) })
                 },
@@ -177,19 +198,58 @@ fun EffectsTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DuotoneSection(state: DuotoneSettings, onChange: (DuotoneSettings) -> Unit) {
     SettingsCard(
-        title = "Duotone effect",
-        description = "Apply a two-color gradient effect that maps image colors to light and dark tones",
+        title = "Duotone",
+        description = "Map image tones to a two-color palette",
         iconPainter = painterResource(R.drawable.icon_filter),
+        iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
         actionSlot = {
             Switch(checked = state.enabled, onCheckedChange = { onChange(state.copy(enabled = it)) })
         },
     ) {
         AnimatedVisibility(visible = state.enabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    itemsIndexed(DUOTONE_PRESETS) { index, preset ->
+                        val selected = state.lightColor == preset.lightColor && state.darkColor == preset.darkColor
+                        DuotoneSwatch(
+                            preset = preset,
+                            selected = selected,
+                            onClick = {
+                                onChange(state.copy(lightColor = preset.lightColor, darkColor = preset.darkColor, presetIndex = index))
+                            },
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Blend mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        BLEND_MODE_OPTIONS.forEachIndexed { index, (mode, label) ->
+                            SegmentedButton(
+                                selected = state.blendMode == mode,
+                                onClick = { onChange(state.copy(blendMode = mode)) },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = BLEND_MODE_OPTIONS.size),
+                            ) {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+
                 SwitchRow("Always on", state.alwaysOn, { onChange(state.copy(alwaysOn = it)) })
+
                 ColorHexField(
                     label = "Light color (#RRGGBB)",
                     value = colorIntToHex(state.lightColor),
@@ -202,60 +262,71 @@ private fun DuotoneSection(state: DuotoneSettings, onChange: (DuotoneSettings) -
                     onValueChange = { parseColorHex(it)?.let { c -> onChange(state.copy(darkColor = c)) } },
                     previewColor = colorIntToComposeColor(state.darkColor),
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    var presetsExpanded by remember { mutableStateOf(false) }
-                    Box(modifier = Modifier.weight(1f)) {
-                        Button(onClick = { presetsExpanded = true }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Filled.Palette, null, tint = MaterialTheme.colorScheme.onPrimary)
-                            Spacer(Modifier.size(8.dp))
-                            Text("Presets", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        DropdownMenu(
-                            expanded = presetsExpanded,
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            onDismissRequest = { presetsExpanded = false },
-                        ) {
-                            Column(Modifier.size(280.dp, 400.dp).verticalScroll(rememberScrollState())) {
-                                DUOTONE_PRESETS.forEachIndexed { index, preset ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Row {
-                                                    Surface(Modifier.size(24.dp), color = colorIntToComposeColor(preset.darkColor)) {}
-                                                    Surface(Modifier.size(24.dp), color = colorIntToComposeColor(preset.lightColor)) {}
-                                                }
-                                                Text(preset.name)
-                                            }
-                                        },
-                                        onClick = {
-                                            presetsExpanded = false
-                                            onChange(state.copy(lightColor = preset.lightColor, darkColor = preset.darkColor, presetIndex = index))
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+            }
+        }
+    }
+}
 
-                    var blendExpanded by remember { mutableStateOf(false) }
-                    val blendLabel = BLEND_MODE_OPTIONS.firstOrNull { it.first == state.blendMode }?.second ?: "Normal"
-                    Box(modifier = Modifier.weight(1f)) {
-                        OutlinedButton(onClick = { blendExpanded = true }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(painterResource(R.drawable.icon_blend_mode), null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.size(8.dp))
-                            Text("Blend: $blendLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        SelectionDropdownMenu(
-                            expanded = blendExpanded,
-                            onDismissRequest = { blendExpanded = false },
-                            options = BLEND_MODE_OPTIONS,
-                            selected = state.blendMode,
-                            onSelect = { onChange(state.copy(blendMode = it)) },
-                        )
+@Composable
+private fun DuotoneSwatch(
+    preset: DuotonePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val light = colorIntToComposeColor(preset.lightColor)
+    val dark = colorIntToComposeColor(preset.darkColor)
+    val ringColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+
+    Column(
+        modifier = Modifier
+            .width(62.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .border(width = if (selected) 2.5.dp else 1.dp, color = ringColor, shape = CircleShape)
+                .padding(if (selected) 4.dp else 2.dp)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(color = dark)
+                drawPath(
+                    path = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(0f, size.height)
+                        close()
+                    },
+                    color = light,
+                )
+            }
+            if (selected) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    contentColor = Color.White,
+                    modifier = Modifier.size(22.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                     }
                 }
             }
         }
+        Text(
+            text = preset.name,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -269,8 +340,10 @@ private fun EventsSection(state: SettingsUiState, preferences: WallpaperPreferen
 
     SettingsCard(
         title = "Events",
-        description = "Configure how the wallpaper responds to screen lock and unlock events",
+        description = "How blur responds to screen lock and idle time",
         iconVector = Icons.Rounded.Bolt,
+        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
         SwitchRow(
             title = "Blur on screen lock",
@@ -278,7 +351,7 @@ private fun EventsSection(state: SettingsUiState, preferences: WallpaperPreferen
             checked = state.blurOnScreenLock,
             onCheckedChange = preferences::setBlurOnScreenLock,
         )
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SwitchRow(
                 title = "Blur after timeout",
                 subtitle = if (state.blurTimeoutEnabled) "After ${state.blurTimeoutMillis / 1000}s" else "Off",

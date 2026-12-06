@@ -115,6 +115,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         uiState.value.currentWallpaperUri?.let { Actions.viewImage(getApplication(), it) }
     }
 
+    fun requestNextWallpaper() = Actions.requestNextImage(getApplication())
+    fun addCurrentToFavorites() = Actions.requestAddToFavorites(getApplication())
+
     fun navigateToHistory() = startActivity(FolderDetailActivity.createHistoryIntent(getApplication()))
     fun navigateToFolderDetail(folderId: Long, folderName: String) =
         startActivity(FolderDetailActivity.createIntent(getApplication(), folderId, folderName))

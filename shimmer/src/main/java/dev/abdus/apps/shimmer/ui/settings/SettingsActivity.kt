@@ -3,40 +3,35 @@ package dev.abdus.apps.shimmer.ui.settings
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.abdus.apps.shimmer.R
 import dev.abdus.apps.shimmer.ui.ShimmerTheme
 
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             ShimmerTheme {
                 SettingsScreen()
@@ -45,49 +40,47 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.shimmer), null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Shimmer", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    }
-                },
-            )
-        },
+        containerColor = MaterialTheme.colorScheme.surface,
         bottomBar = {
             NavigationBar {
                 SettingsTab.entries.forEach { tab ->
+                    val selected = state.selectedTab == tab
                     NavigationBarItem(
-                        selected = state.selectedTab == tab,
+                        selected = selected,
                         onClick = { viewModel.selectTab(tab) },
                         label = { Text(tab.label) },
-                        icon = { Icon(tab.icon, contentDescription = null) },
+                        icon = { Icon(if (selected) tab.selectedIcon else tab.unselectedIcon, contentDescription = null) },
                     )
                 }
             }
         },
     ) { paddingValues ->
-        Surface(modifier = Modifier.fillMaxSize()) {
-            val tabModifier = Modifier.padding(paddingValues)
-            when (state.selectedTab) {
-                SettingsTab.SOURCES -> SourcesTab(tabModifier, state, viewModel)
-                SettingsTab.EFFECTS -> EffectsTab(tabModifier, state, viewModel.preferences)
-                SettingsTab.GESTURES -> GesturesTab(tabModifier, state.gestureSettings, viewModel::setGestureAction)
+        Crossfade(
+            targetState = state.selectedTab,
+            animationSpec = tween(180),
+            label = "settings_tab_crossfade",
+        ) { tab ->
+            when (tab) {
+                SettingsTab.SOURCES -> SourcesTab(contentPadding = paddingValues, state = state, viewModel = viewModel)
+                SettingsTab.EFFECTS -> EffectsTab(contentPadding = paddingValues, state = state, preferences = viewModel.preferences)
+                SettingsTab.GESTURES -> GesturesTab(contentPadding = paddingValues, settings = state.gestureSettings, onSetGestureAction = viewModel::setGestureAction)
             }
         }
     }
 }
 
-enum class SettingsTab(val label: String, val icon: ImageVector) {
-    SOURCES("Sources", Icons.Default.Folder),
-    EFFECTS("Effects", Icons.Default.Palette),
-    GESTURES("Gestures", Icons.Default.TouchApp),
+enum class SettingsTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+) {
+    SOURCES("Sources", Icons.Filled.Folder, Icons.Outlined.Folder),
+    EFFECTS("Effects", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+    GESTURES("Gestures", Icons.Filled.TouchApp, Icons.Outlined.TouchApp),
 }

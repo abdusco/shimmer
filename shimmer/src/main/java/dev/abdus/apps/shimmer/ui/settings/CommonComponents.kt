@@ -1,21 +1,26 @@
 package dev.abdus.apps.shimmer.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,9 +36,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
 import kotlinx.coroutines.delay
@@ -48,17 +55,76 @@ fun <T> DebouncedEffect(value: T, delayMillis: Long = 500, onDebounced: suspend 
 }
 
 @Composable
+fun settingsContentPadding(scaffoldPadding: PaddingValues): PaddingValues {
+    val layoutDirection = LocalLayoutDirection.current
+    return PaddingValues(
+        start = scaffoldPadding.calculateStartPadding(layoutDirection) + 16.dp,
+        top = scaffoldPadding.calculateTopPadding() + 12.dp,
+        end = scaffoldPadding.calculateEndPadding(layoutDirection) + 16.dp,
+        bottom = scaffoldPadding.calculateBottomPadding() + 20.dp,
+    )
+}
+
+@Composable
+fun TabHeader(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+fun ValuePill(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
 fun SettingsCard(
     title: String,
     description: String,
     iconVector: ImageVector? = null,
     iconPainter: Painter? = null,
+    iconContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    iconTint: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     actionSlot: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ElevatedCard(shape = RoundedCornerShape(16.dp)) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SectionHeader(
@@ -66,6 +132,8 @@ fun SettingsCard(
                 description = description,
                 iconVector = iconVector,
                 iconPainter = iconPainter,
+                iconContainerColor = iconContainerColor,
+                iconTint = iconTint,
                 actionSlot = actionSlot,
             )
             content()
@@ -81,24 +149,30 @@ fun SectionHeader(
     actionSlot: (@Composable () -> Unit)? = null,
     iconPainter: Painter? = null,
     iconVector: ImageVector? = null,
+    iconContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    iconTint: Color = MaterialTheme.colorScheme.onSecondaryContainer,
 ) {
     Row(
-        verticalAlignment = Alignment.Top,
-        modifier = modifier.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Surface(
+            modifier = Modifier.size(40.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = iconContainerColor,
+            contentColor = iconTint,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
                 when {
-                    iconVector != null -> Icon(iconVector, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    iconPainter != null -> Icon(iconPainter, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> Icon(Icons.Outlined.Settings, null, tint = Color.Transparent)
+                    iconVector != null -> Icon(iconVector, null, Modifier.size(20.dp))
+                    iconPainter != null -> Icon(iconPainter, null, Modifier.size(20.dp))
+                    else -> Icon(Icons.Outlined.Settings, null, Modifier.size(20.dp))
                 }
-                Text(text = title, style = MaterialTheme.typography.titleMedium, softWrap = true)
             }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = title, style = MaterialTheme.typography.titleMedium, softWrap = true)
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodySmall,
@@ -119,17 +193,21 @@ fun SwitchRow(
     iconVector: ImageVector? = null,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f),
         ) {
             if (iconVector != null) {
-                Icon(iconVector, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(iconVector, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Column {
                 Text(text = title, style = MaterialTheme.typography.bodyMedium)
@@ -142,6 +220,7 @@ fun SwitchRow(
                 }
             }
         }
+        Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -193,18 +272,25 @@ fun PercentSlider(
     steps: Int = 19,
     labelFormatter: (Float) -> String = { "${(it * 100).roundToInt()}%" },
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            when {
-                icon != null -> icon()
-                iconVector != null -> Icon(iconVector, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                iconPainter != null -> Icon(iconPainter, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                when {
+                    icon != null -> icon()
+                    iconVector != null -> Icon(iconVector, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    iconPainter != null -> Icon(iconPainter, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(text = title, style = MaterialTheme.typography.bodyMedium)
             }
-            Text(text = "$title: ${labelFormatter(value)}", style = MaterialTheme.typography.bodyMedium)
+            ValuePill(text = labelFormatter(value))
         }
         Slider(value = value, onValueChange = onValueChange, enabled = enabled, steps = steps, valueRange = 0f..1f)
     }
@@ -277,10 +363,16 @@ fun ColorHexField(
             },
             label = { Text(label) },
             singleLine = true,
+            shape = RoundedCornerShape(16.dp),
             isError = normalized.isNotEmpty() && !isValidHexColor(normalized),
         )
         Spacer(Modifier.width(12.dp))
-        Surface(modifier = Modifier.size(40.dp), color = previewColor, shape = RoundedCornerShape(8.dp), shadowElevation = 2.dp) {}
+        Surface(
+            modifier = Modifier.size(44.dp),
+            color = previewColor,
+            shape = CircleShape,
+            shadowElevation = 1.dp,
+        ) {}
     }
 }
 
