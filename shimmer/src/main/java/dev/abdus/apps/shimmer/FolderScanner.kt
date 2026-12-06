@@ -146,6 +146,11 @@ private class DocumentScanner(private val context: Context) : ImageScanner {
 
 private class MediaStoreScanner(private val context: Context) : ImageScanner {
     override fun scan(uri: Uri, existingFiles: Map<Uri, Long?>?): List<ScannedImage> {
+        val relativePath = when {
+            FavoritesFolderResolver.isDefaultFavoritesUri(uri) -> FavoritesFolderResolver.getDefaultRelativePath()
+            SharedFolderResolver.isDefaultSharedUri(uri) -> SharedFolderResolver.getDefaultRelativePath()
+            else -> return emptyList()
+        }
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.WIDTH,
@@ -153,7 +158,7 @@ private class MediaStoreScanner(private val context: Context) : ImageScanner {
             MediaStore.Images.Media.SIZE
         )
         val selection = "${MediaStore.Images.Media.RELATIVE_PATH}=?"
-        val selectionArgs = arrayOf(FavoritesFolderResolver.getDefaultRelativePath())
+        val selectionArgs = arrayOf(relativePath)
 
         return context.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -188,7 +193,8 @@ class FolderScanner(context: Context) {
     fun scan(uri: Uri, existingFiles: Map<Uri, Long?>? = null): List<ScannedImage> {
         return runCatching {
             val scanner = when {
-                FavoritesFolderResolver.isDefaultFavoritesUri(uri) -> mediaStoreScanner
+                FavoritesFolderResolver.isDefaultFavoritesUri(uri) ||
+                    SharedFolderResolver.isDefaultSharedUri(uri) -> mediaStoreScanner
                 uri.scheme == "file" -> fileScanner
                 else -> documentScanner
             }
