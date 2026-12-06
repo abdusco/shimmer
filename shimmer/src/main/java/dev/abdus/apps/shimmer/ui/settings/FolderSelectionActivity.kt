@@ -74,7 +74,6 @@ import dev.abdus.apps.shimmer.SharedFolderResolver
 import dev.abdus.apps.shimmer.WallpaperPreferences
 import dev.abdus.apps.shimmer.ui.ShimmerTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -82,16 +81,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-data class FolderSelectionUiState(
-    val folders: List<ImageFolderUiModel> = emptyList(),
-    val favoritesFolder: ImageFolderUiModel? = null,
-    val sharedFolder: ImageFolderUiModel? = null,
-    val isUsingDefaultFavorites: Boolean = true,
-    val isUsingDefaultShared: Boolean = true,
-    val isRefreshing: Boolean = false,
-    val isLoading: Boolean = true,
-)
 
 data class ImageFolderUiModel(
     val id: Long,
@@ -103,6 +92,30 @@ data class ImageFolderUiModel(
     val enabled: Boolean,
     val isLocal: Boolean,
     val isScanning: Boolean,
+)
+
+fun ImageFolderRepository.Companion.FolderMetadata.toUiModel(
+    uri: Uri,
+    repository: ImageFolderRepository,
+    displayNameOverride: String? = null,
+) = ImageFolderUiModel(
+    id = folderId,
+    uri = uri,
+    displayName = displayNameOverride ?: repository.getFolderDisplayName(uri),
+    displayPath = repository.formatTreeUriPath(uri),
+    thumbnailUri = thumbnailUri,
+    imageCount = imageCount,
+    enabled = isEnabled,
+    isLocal = isLocal,
+    isScanning = isScanning,
+)
+
+data class FolderSelectionUiState(
+    val folders: List<ImageFolderUiModel> = emptyList(),
+    val favoritesFolder: ImageFolderUiModel? = null,
+    val sharedFolder: ImageFolderUiModel? = null,
+    val isRefreshing: Boolean = false,
+    val isLoading: Boolean = true,
 )
 
 class FolderSelectionActivity : ComponentActivity() {
@@ -129,25 +142,15 @@ class FolderSelectionActivity : ComponentActivity() {
                 FolderSelectionScreen(
                     state = uiState,
                     onBackClick = { finish() },
-                    onFolderClick = { id, name ->
-                        startActivity(FolderDetailActivity.createIntent(this, id, name))
-                    },
-                    onAddFolderClick = {
-                        scope.launch { folderPicker.pick()?.let { uri -> viewModel.addFolder(uri) } }
-                    },
-                    onPickFavoritesClick = {
-                        scope.launch { folderPicker.pick()?.let { uri -> viewModel.updateFavoritesUri(uri) } }
-                    },
-                    onPickSharedClick = {
-                        scope.launch { folderPicker.pick()?.let { uri -> viewModel.updateSharedUri(uri) } }
-                    },
+                    onFolderClick = { id, name -> startActivity(FolderDetailActivity.createIntent(this, id, name)) },
+                    onAddFolderClick = { scope.launch { folderPicker.pick()?.let(viewModel::addFolder) } },
+                    onPickFavoritesClick = { scope.launch { folderPicker.pick()?.let(prefs::setFavoritesFolderUri) } },
+                    onPickSharedClick = { scope.launch { folderPicker.pick()?.let(prefs::setSharedFolderUri) } },
                     onToggleFolder = viewModel::toggleFolderEnabled,
                     onRemoveFolder = viewModel::removeFolder,
                     onRefreshFolder = viewModel::refreshFolder,
                     onRefreshAll = viewModel::refreshAll,
-                    onOpenFolderExternally = { uri ->
-                        Actions.openFolderInFileManager(this, uri)
-                    },
+                    onOpenFolderExternally = { Actions.openFolderInFileManager(this, it) },
                 )
             }
         }
@@ -156,9 +159,8 @@ class FolderSelectionActivity : ComponentActivity() {
 
 class FolderSelectionViewModel(
     private val repository: ImageFolderRepository,
-    private val preferences: WallpaperPreferences,
+    preferences: WallpaperPreferences,
 ) : ViewModel() {
-
     private val _isRefreshing = MutableStateFlow(false)
 
     val uiState: StateFlow<FolderSelectionUiState> = combine(
@@ -167,69 +169,31 @@ class FolderSelectionViewModel(
         repository.foldersMetadataFlow,
         _isRefreshing,
     ) { favoritesUri, sharedUri, metadata, refreshing ->
-        mapToUiState(favoritesUri, sharedUri, metadata, refreshing)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = FolderSelectionUiState(),
-    )
-
-    private suspend fun mapToUiState(
-        favoritesUri: Uri?,
-        sharedUri: Uri?,
-        metadata: Map<Uri, ImageFolderRepository.Companion.FolderMetadata>,
-        refreshing: Boolean,
-    ): FolderSelectionUiState = withContext(Dispatchers.Default) {
-        val effectiveFavUri = favoritesUri ?: FavoritesFolderResolver.getDefaultFavoritesUri()
-        val effectiveSharedUri = sharedUri ?: SharedFolderResolver.getDefaultSharedUri()
-
-        val allUiModels = metadata.map { (uri, meta) ->
-            val displayName = when (uri) {
-                effectiveFavUri -> "Favorites"
-                effectiveSharedUri -> "Shared"
-                else -> repository.getFolderDisplayName(uri)
+        withContext(Dispatchers.Default) {
+            val effectiveFavUri = favoritesUri ?: FavoritesFolderResolver.getDefaultFavoritesUri()
+            val effectiveSharedUri = sharedUri ?: SharedFolderResolver.getDefaultSharedUri()
+            val all = metadata.map { (uri, meta) ->
+                val name = when (uri) {
+                    effectiveFavUri -> "Favorites"
+                    effectiveSharedUri -> "Shared"
+                    else -> null
+                }
+                meta.toUiModel(uri, repository, name)
             }
-            ImageFolderUiModel(
-                id = meta.folderId,
-                uri = uri,
-                displayName = displayName,
-                displayPath = repository.formatTreeUriPath(uri),
-                thumbnailUri = meta.thumbnailUri,
-                imageCount = meta.imageCount,
-                enabled = meta.isEnabled,
-                isLocal = meta.isLocal,
-                isScanning = meta.isScanning,
+            FolderSelectionUiState(
+                folders = all.filter { it.uri != effectiveFavUri && it.uri != effectiveSharedUri },
+                favoritesFolder = all.find { it.uri == effectiveFavUri },
+                sharedFolder = all.find { it.uri == effectiveSharedUri },
+                isRefreshing = refreshing,
+                isLoading = false,
             )
         }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FolderSelectionUiState())
 
-        FolderSelectionUiState(
-            folders = allUiModels.filter { it.uri != effectiveFavUri && it.uri != effectiveSharedUri },
-            favoritesFolder = allUiModels.find { it.uri == effectiveFavUri },
-            sharedFolder = allUiModels.find { it.uri == effectiveSharedUri },
-            isUsingDefaultFavorites = favoritesUri == null,
-            isUsingDefaultShared = sharedUri == null,
-            isRefreshing = refreshing,
-            isLoading = false,
-        )
-    }
-
-    fun toggleFolderEnabled(uri: Uri, enabled: Boolean) {
-        viewModelScope.launch {
-            repository.toggleFolderEnabled(uri, enabled)
-        }
-    }
-
-    fun removeFolder(uri: Uri) {
-        viewModelScope.launch {
-            repository.removeFolder(uri)
-        }
-    }
-
-    fun refreshFolder(uri: Uri) {
-        viewModelScope.launch {
-            repository.refreshFolder(uri)
-        }
-    }
+    fun toggleFolderEnabled(uri: Uri, enabled: Boolean) { viewModelScope.launch { repository.toggleFolderEnabled(uri, enabled) } }
+    fun removeFolder(uri: Uri) { viewModelScope.launch { repository.removeFolder(uri) } }
+    fun refreshFolder(uri: Uri) { viewModelScope.launch { repository.refreshFolder(uri) } }
+    fun addFolder(uri: Uri) { viewModelScope.launch { repository.addFolder(uri) } }
 
     fun refreshAll() {
         viewModelScope.launch {
@@ -240,20 +204,6 @@ class FolderSelectionViewModel(
                 _isRefreshing.value = false
             }
         }
-    }
-
-    fun addFolder(uri: Uri) {
-        viewModelScope.launch {
-            repository.addFolder(uri)
-        }
-    }
-
-    fun updateFavoritesUri(uri: Uri) {
-        preferences.setFavoritesFolderUri(uri)
-    }
-
-    fun updateSharedUri(uri: Uri) {
-        preferences.setSharedFolderUri(uri)
     }
 }
 
@@ -296,16 +246,10 @@ fun FolderSelectionScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Refresh all") },
-                                onClick = {
-                                    onRefreshAll()
-                                    menuExpanded = false
-                                },
+                                onClick = { onRefreshAll(); menuExpanded = false },
                                 leadingIcon = {
-                                    if (state.isRefreshing) {
-                                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Default.Refresh, null)
-                                    }
+                                    if (state.isRefreshing) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                    else Icon(Icons.Default.Refresh, null)
                                 },
                                 enabled = !state.isRefreshing,
                             )
@@ -316,9 +260,7 @@ fun FolderSelectionScreen(
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -330,58 +272,21 @@ fun FolderSelectionScreen(
                 )
             }
 
-            state.favoritesFolder?.let { fav ->
-                item {
+            listOfNotNull(
+                state.favoritesFolder?.let { it to onPickFavoritesClick },
+                state.sharedFolder?.let { it to onPickSharedClick },
+            ).forEach { (folder, onPickLocation) ->
+                item(key = folder.uri) {
                     FolderCard(
-                        folder = fav,
-                        onCardClick = { onFolderClick(fav.id, fav.displayName) },
-                        onToggleEnabled = { onToggleFolder(fav.uri, it) },
+                        folder = folder,
+                        onCardClick = { onFolderClick(folder.id, folder.displayName) },
+                        onToggleEnabled = { onToggleFolder(folder.uri, it) },
                         menuContent = { closeMenu ->
-                            if (fav.isLocal) {
-                                DropdownMenuItem(
-                                    text = { Text("Open in File Manager") },
-                                    onClick = { onOpenFolderExternally(fav.uri); closeMenu() },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
-                                )
-                            }
+                            FolderCommonMenuItems(folder, onOpenFolderExternally, onRefreshFolder, closeMenu)
                             DropdownMenuItem(
                                 text = { Text("Change location") },
-                                onClick = { onPickFavoritesClick(); closeMenu() },
+                                onClick = { onPickLocation(); closeMenu() },
                                 leadingIcon = { Icon(Icons.Default.Edit, null) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Force rescan") },
-                                onClick = { onRefreshFolder(fav.uri); closeMenu() },
-                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                            )
-                        },
-                    )
-                }
-            }
-
-            state.sharedFolder?.let { shared ->
-                item {
-                    FolderCard(
-                        folder = shared,
-                        onCardClick = { onFolderClick(shared.id, shared.displayName) },
-                        onToggleEnabled = { onToggleFolder(shared.uri, it) },
-                        menuContent = { closeMenu ->
-                            if (shared.isLocal) {
-                                DropdownMenuItem(
-                                    text = { Text("Open in File Manager") },
-                                    onClick = { onOpenFolderExternally(shared.uri); closeMenu() },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Change location") },
-                                onClick = { onPickSharedClick(); closeMenu() },
-                                leadingIcon = { Icon(Icons.Default.Edit, null) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Force rescan") },
-                                onClick = { onRefreshFolder(shared.uri); closeMenu() },
-                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
                             )
                         },
                     )
@@ -396,10 +301,7 @@ fun FolderSelectionScreen(
                     iconVector = Icons.Default.Folder,
                     actionSlot = {
                         Button(onClick = onAddFolderClick) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                            )
+                            Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text("Add")
                         }
@@ -407,38 +309,35 @@ fun FolderSelectionScreen(
                 )
             }
 
-            if (state.isLoading) {
-                item {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator()
+            when {
+                state.isLoading -> item {
+                    Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { CircularProgressIndicator() }
+                }
+                state.folders.isEmpty() -> item {
+                    ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Icon(Icons.Default.Folder, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("No folders selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Add a folder to display your own images",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
-            } else if (state.folders.isEmpty()) {
-                item { EmptyStateCard() }
-            } else {
-                items(state.folders, key = { it.uri }) { folder ->
+                else -> items(state.folders, key = { it.uri }) { folder ->
                     FolderCard(
                         folder = folder,
                         onCardClick = { onFolderClick(folder.id, folder.displayName) },
                         onToggleEnabled = { onToggleFolder(folder.uri, it) },
                         menuContent = { closeMenu ->
-                            if (folder.isLocal) {
-                                DropdownMenuItem(
-                                    text = { Text("Open in File Manager") },
-                                    onClick = { onOpenFolderExternally(folder.uri); closeMenu() },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Force rescan") },
-                                onClick = { onRefreshFolder(folder.uri); closeMenu() },
-                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                            )
+                            FolderCommonMenuItems(folder, onOpenFolderExternally, onRefreshFolder, closeMenu)
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Remove") },
@@ -458,28 +357,24 @@ fun FolderSelectionScreen(
 }
 
 @Composable
-private fun EmptyStateCard() {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Icon(Icons.Default.Folder, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("No folders selected", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                "Add a folder to display your own images",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
+private fun FolderCommonMenuItems(
+    folder: ImageFolderUiModel,
+    onOpenFolderExternally: (Uri) -> Unit,
+    onRefreshFolder: (Uri) -> Unit,
+    closeMenu: () -> Unit,
+) {
+    if (folder.isLocal) {
+        DropdownMenuItem(
+            text = { Text("Open in File Manager") },
+            onClick = { onOpenFolderExternally(folder.uri); closeMenu() },
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
+        )
     }
+    DropdownMenuItem(
+        text = { Text("Force rescan") },
+        onClick = { onRefreshFolder(folder.uri); closeMenu() },
+        leadingIcon = { Icon(Icons.Default.Refresh, null) },
+    )
 }
 
 @Composable
@@ -491,22 +386,21 @@ private fun FolderCard(
     menuContent: @Composable ColumnScope.(() -> Unit) -> Unit,
 ) {
     val alpha = if (folder.enabled) 1f else 0.6f
-    val filter = remember(folder.enabled) {
-        if (folder.enabled) null else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    val filter = remember(folder.enabled, folder.isScanning) {
+        when {
+            folder.isScanning -> ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.3f) })
+            !folder.enabled -> ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+            else -> null
+        }
     }
     var menuExpanded by remember { mutableStateOf(false) }
 
     ElevatedCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onCardClick() },
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onCardClick() },
         shape = RoundedCornerShape(16.dp),
     ) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
+            Modifier.fillMaxWidth().padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -518,11 +412,7 @@ private fun FolderCard(
                             model = folder.thumbnailUri,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            colorFilter = if (folder.isScanning) {
-                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.3f) })
-                            } else {
-                                filter
-                            },
+                            colorFilter = filter,
                             alpha = if (folder.isScanning) 0.5f else 1f,
                         )
                     } else {
@@ -530,12 +420,9 @@ private fun FolderCard(
                             Icon(Icons.Default.Folder, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-
                     if (folder.isScanning) {
                         CircularProgressIndicator(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .align(Alignment.Center),
+                            modifier = Modifier.size(24.dp).align(Alignment.Center),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -543,32 +430,14 @@ private fun FolderCard(
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    folder.displayName,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    folder.displayPath,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (folder.imageCount == 1) "1 image" else "${folder.imageCount} images",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = alpha),
-                )
+                Text(folder.displayName, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(folder.displayPath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(if (folder.imageCount == 1) "1 image" else "${folder.imageCount} images", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary.copy(alpha))
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Switch(checked = folder.enabled, onCheckedChange = onToggleEnabled)
                 Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, "Options")
-                    }
+                    IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "Options") }
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },

@@ -28,12 +28,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.abdus.apps.shimmer.R
 import dev.abdus.apps.shimmer.ui.ShimmerTheme
-
-private const val TAG = "SettingsActivity"
 
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,26 +45,19 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
-sealed interface SettingsAction {
-    data class TabSelected(val tab: SettingsTab) : SettingsAction
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(
-    modifier: Modifier = Modifier,
-    viewModel: SettingsViewModel = viewModel(),
-) {
+private fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painter = painterResource(R.drawable.shimmer), null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Shimmer", style = MaterialTheme.typography.headlineMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        Icon(painterResource(R.drawable.shimmer), null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Shimmer", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     }
                 },
             )
@@ -75,37 +67,20 @@ private fun SettingsScreen(
                 SettingsTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = state.selectedTab == tab,
-                        onClick = {
-                            viewModel.handleSettingsAction(SettingsAction.TabSelected(tab))
-                        },
+                        onClick = { viewModel.selectTab(tab) },
                         label = { Text(tab.label) },
-                        icon = { Icon(tab.icon, contentDescription = null) }
+                        icon = { Icon(tab.icon, contentDescription = null) },
                     )
                 }
             }
         },
     ) { paddingValues ->
         Surface(modifier = Modifier.fillMaxSize()) {
+            val tabModifier = Modifier.padding(paddingValues)
             when (state.selectedTab) {
-                SettingsTab.SOURCES -> {
-                    SourcesTab(
-                        modifier = Modifier.padding(paddingValues),
-                        state = state.sources,
-                        onAction = viewModel::handleSourcesAction,
-                    )
-                }
-
-                SettingsTab.EFFECTS -> EffectsTab(
-                    modifier = Modifier.padding(paddingValues),
-                    state = state.effects,
-                    onAction = viewModel::handleEffectsAction,
-                )
-
-                SettingsTab.GESTURES -> GesturesTab(
-                    modifier = Modifier.padding(paddingValues),
-                    state = state.gestures,
-                    onAction = viewModel::handleGesturesAction,
-                )
+                SettingsTab.SOURCES -> SourcesTab(tabModifier, state, viewModel)
+                SettingsTab.EFFECTS -> EffectsTab(tabModifier, state, viewModel.preferences)
+                SettingsTab.GESTURES -> GesturesTab(tabModifier, state.gestureSettings, viewModel::setGestureAction)
             }
         }
     }
@@ -114,5 +89,5 @@ private fun SettingsScreen(
 enum class SettingsTab(val label: String, val icon: ImageVector) {
     SOURCES("Sources", Icons.Default.Folder),
     EFFECTS("Effects", Icons.Default.Palette),
-    GESTURES("Gestures", Icons.Default.TouchApp)
+    GESTURES("Gestures", Icons.Default.TouchApp),
 }
