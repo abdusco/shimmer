@@ -424,14 +424,14 @@ class ShimmerWallpaperService : GLWallpaperService() {
                 val result = favoritesRepository.saveFavorite(imageUri)
                 if (result.isSuccess) {
                     val saved = result.getOrNull()!!
-                    Actions.broadcastFavoriteAdded(this@ShimmerWallpaperService, result = saved)
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(
                             this@ShimmerWallpaperService,
                             getString(R.string.toast_favorite_saved, saved.displayName),
-                            android.widget.Toast.LENGTH_SHORT
+                            android.widget.Toast.LENGTH_SHORT,
                         ).show()
                     }
+                    Actions.broadcastFavoriteAdded(this@ShimmerWallpaperService, result = saved)
                 } else {
                     Log.w(TAG, "addCurrentImageToFavorites: failed for $imageUri", result.exceptionOrNull())
                 }
