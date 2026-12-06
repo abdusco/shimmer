@@ -64,7 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import dev.abdus.apps.shimmer.Actions
@@ -111,7 +111,14 @@ class FolderSelectionActivity : ComponentActivity() {
 
         val prefs = WallpaperPreferences.create(this)
         val repo = ImageFolderRepository.getInstance(this)
-        val viewModel = FolderSelectionViewModel(repo, prefs)
+        val viewModel = ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    FolderSelectionViewModel(repo, prefs) as T
+            },
+        )[FolderSelectionViewModel::class.java]
 
         setContent {
             ShimmerTheme {
