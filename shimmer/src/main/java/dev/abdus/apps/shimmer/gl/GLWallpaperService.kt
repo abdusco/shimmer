@@ -5,14 +5,19 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.service.wallpaper.WallpaperService
 import android.util.Log
+import android.view.Choreographer
 import android.view.SurfaceHolder
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Modern OpenGL ES wallpaper service using EGL14 APIs with VSync support.
- * Optimized for Android 8.0+ (API 26+) with GLES 3.0.
+ * OpenGL ES 3.0 wallpaper service driven by a background HandlerThread, EGL14, and Choreographer.
  */
 open class GLWallpaperService : WallpaperService() {
     companion object {
@@ -21,13 +26,8 @@ open class GLWallpaperService : WallpaperService() {
         const val RENDERMODE_CONTINUOUSLY = 1
     }
 
-    override fun onCreateEngine(): Engine {
-        return GLEngine()
-    }
+    override fun onCreateEngine(): Engine = GLEngine()
 
-    /**
-     * Renderer interface for modern GLES 3.0 rendering.
-     */
     interface Renderer {
         fun onSurfaceCreated()
         fun onSurfaceChanged(width: Int, height: Int)
@@ -35,591 +35,279 @@ open class GLWallpaperService : WallpaperService() {
         fun onSurfaceDestroyed() {}
     }
 
-    enum class EglStatus {
-        OK,
-        CONTEXT_LOST,
-        ERROR
-    }
-
     open inner class GLEngine : Engine() {
-        private var glThread: GLThread? = null
         private var renderer: Renderer? = null
-        private var eglContextClientVersion = 3 // Default to GLES 3.0
+        private var eglClientVersion = 3
+        private var glThread: HandlerThread? = null
+        private var glHandler: Handler? = null
+
+        private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        private var eglConfig: EGLConfig? = null
+        private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        private var currentHolder: SurfaceHolder? = null
+
+        private var width = 0
+        private var height = 0
+        private var paused = false
+        private var renderMode = RENDERMODE_CONTINUOUSLY
+        private val renderPending = AtomicBoolean(false)
+        private var choreographer: Choreographer? = null
+
+        private val frameCallback = Choreographer.FrameCallback {
+            renderPending.set(false)
+            drawFrame()
+        }
+
+        fun setEGLContextClientVersion(version: Int) {
+            check(glThread == null) { "setRenderer has already been called" }
+            require(version == 2 || version == 3) { "Only GLES 2.0 and 3.0 are supported" }
+            eglClientVersion = version
+        }
+
+        fun setRenderer(renderer: Renderer) {
+            check(glThread == null) { "setRenderer has already been called" }
+            this.renderer = renderer
+            val thread = HandlerThread("GLThread", Process.THREAD_PRIORITY_BACKGROUND)
+            thread.start()
+            glThread = thread
+            glHandler = Handler(thread.looper).also { h ->
+                h.post { choreographer = Choreographer.getInstance() }
+            }
+        }
+
+        fun setRenderMode(mode: Int) {
+            glHandler?.post {
+                renderMode = mode
+                if (mode == RENDERMODE_CONTINUOUSLY) scheduleFrameLocked()
+            }
+        }
+
+        open fun requestRender() {
+            val handler = glHandler ?: return
+            if (renderPending.compareAndSet(false, true)) {
+                handler.post { scheduleFrameLocked() }
+            }
+        }
+
+        fun queueEvent(runnable: Runnable) {
+            glHandler?.post(runnable)
+        }
+
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            super.onSurfaceCreated(holder)
+            glHandler?.post {
+                currentHolder = holder
+                if (initEgl(holder)) {
+                    renderer?.onSurfaceCreated()
+                    if (width > 0 && height > 0) {
+                        renderer?.onSurfaceChanged(width, height)
+                        scheduleFrameLocked()
+                    }
+                }
+            }
+        }
+
+        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            super.onSurfaceChanged(holder, format, width, height)
+            glHandler?.post {
+                currentHolder = holder
+                this.width = width
+                this.height = height
+                if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                    renderer?.onSurfaceChanged(width, height)
+                    scheduleFrameLocked()
+                }
+            }
+        }
 
         override fun onVisibilityChanged(visible: Boolean) {
-            if (visible) {
-                glThread?.onResume()
-            } else {
-                glThread?.onPause()
-            }
             super.onVisibilityChanged(visible)
+            glHandler?.post {
+                paused = !visible
+                if (paused) {
+                    choreographer?.removeFrameCallback(frameCallback)
+                    renderPending.set(false)
+                } else {
+                    scheduleFrameLocked()
+                }
+            }
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            val handler = glHandler
+            if (handler != null) {
+                val latch = CountDownLatch(1)
+                handler.post {
+                    try {
+                        choreographer?.removeFrameCallback(frameCallback)
+                        renderPending.set(false)
+                        if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                            renderer?.onSurfaceDestroyed()
+                            destroyEglSurface()
+                        }
+                        currentHolder = null
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                try {
+                    latch.await(2, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+            super.onSurfaceDestroyed(holder)
         }
 
         override fun onDestroy() {
             super.onDestroy()
-            glThread?.requestExitAndWait()
-        }
-
-        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            glThread?.onWindowResize(width, height)
-            super.onSurfaceChanged(holder, format, width, height)
-        }
-
-        override fun onSurfaceCreated(holder: SurfaceHolder) {
-            glThread?.surfaceCreated(holder)
-            super.onSurfaceCreated(holder)
-        }
-
-        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
-            glThread?.surfaceDestroyed()
-            super.onSurfaceDestroyed(holder)
-        }
-
-        fun setRenderer(renderer: Renderer) {
-            checkRenderThreadState()
-            this.renderer = renderer
-            glThread = GLThread(this@GLWallpaperService, renderer, eglContextClientVersion)
-            glThread?.start()
-        }
-
-        fun setEGLContextClientVersion(version: Int) {
-            checkRenderThreadState()
-            require(version == 2 || version == 3) { "Only GLES 2.0 and 3.0 are supported" }
-            eglContextClientVersion = version
-        }
-
-        fun setRenderMode(renderMode: Int) {
-            glThread?.setRenderMode(renderMode)
-        }
-
-        open fun requestRender() {
-            glThread?.requestRender()
-        }
-
-        fun queueEvent(runnable: Runnable) {
-            glThread?.queueEvent(runnable)
-        }
-
-        private fun checkRenderThreadState() {
-            if (glThread != null) {
-                throw IllegalStateException("setRenderer has already been called for this instance.")
-            }
-        }
-    }
-}
-
-/**
- * EGL helper class using modern EGL14 APIs with VSync support.
- */
-private class EglHelper(private val eglContextClientVersion: Int) {
-    private var eglDisplay: EGLDisplay? = null
-    private var eglConfig: EGLConfig? = null
-    private var eglContext: EGLContext? = null
-    private var eglSurface: EGLSurface? = null
-
-    fun start() {
-        if (eglContext != null) return // Already have a context, don't recreate!
-        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        if (display == EGL14.EGL_NO_DISPLAY) {
-            throw RuntimeException("eglGetDisplay failed")
-        }
-
-        val version = IntArray(2)
-        if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
-            throw RuntimeException("eglInitialize failed")
-        }
-
-        eglDisplay = display
-
-        // Modern EGL config optimized for Android 8.0+
-        // Using RGB instead of RGBA - wallpapers are opaque, saves GPU memory
-        val configAttribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_DEPTH_SIZE, 0,
-            EGL14.EGL_STENCIL_SIZE, 0,
-            EGL14.EGL_RENDERABLE_TYPE, if (eglContextClientVersion == 3) 64 else 4,
-            EGL14.EGL_NONE,
-        )
-
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfigs = IntArray(1)
-        if (!EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0)) {
-            throw RuntimeException("eglChooseConfig failed")
-        }
-
-        if (numConfigs[0] == 0) {
-            throw RuntimeException("No EGL config found")
-        }
-
-        eglConfig = configs[0]
-
-        val contextAttribs = intArrayOf(
-            EGL14.EGL_CONTEXT_CLIENT_VERSION, eglContextClientVersion,
-            EGL14.EGL_NONE,
-        )
-
-        val context = EGL14.eglCreateContext(
-            display,
-            eglConfig!!,
-            EGL14.EGL_NO_CONTEXT,
-            contextAttribs,
-            0,
-        )
-
-        if (context == EGL14.EGL_NO_CONTEXT) {
-            throw RuntimeException("eglCreateContext failed")
-        }
-
-        eglContext = context
-    }
-
-    fun createSurface(holder: SurfaceHolder): Boolean {
-        if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
-            EGL14.eglMakeCurrent(
-                eglDisplay,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_CONTEXT,
-            )
-            destroySurface()
-        }
-
-        val surface = EGL14.eglCreateWindowSurface(
-            eglDisplay,
-            eglConfig,
-            holder.surface,
-            intArrayOf(EGL14.EGL_NONE),
-            0,
-        )
-
-        if (surface == null || surface == EGL14.EGL_NO_SURFACE) {
-            val error = EGL14.eglGetError()
-            Log.e("EglHelper", "createWindowSurface failed: $error")
-            return false
-        }
-
-        eglSurface = surface
-
-        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-            val error = EGL14.eglGetError()
-            Log.e("EglHelper", "eglMakeCurrent failed: $error")
-            return false
-        }
-
-        // Enable VSync by setting swap interval to 1
-        // This synchronizes buffer swaps with the display's refresh rate
-        if (!EGL14.eglSwapInterval(eglDisplay, 1)) {
-            Log.w("EglHelper", "eglSwapInterval(1) failed, VSync may not be enabled")
-        }
-
-        return true
-    }
-
-    fun swap(): GLWallpaperService.EglStatus {
-        val surface = eglSurface ?: return GLWallpaperService.EglStatus.ERROR
-        if (surface == EGL14.EGL_NO_SURFACE) return GLWallpaperService.EglStatus.ERROR
-
-        // With eglSwapInterval(1), this will block until VSync
-        if (!EGL14.eglSwapBuffers(eglDisplay, surface)) {
-            val error = EGL14.eglGetError()
-            return if (error == EGL14.EGL_CONTEXT_LOST) {
-                GLWallpaperService.EglStatus.CONTEXT_LOST
-            } else {
-                GLWallpaperService.EglStatus.ERROR
-            }
-        }
-        return GLWallpaperService.EglStatus.OK
-    }
-
-    fun destroySurface() {
-        if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
-            EGL14.eglMakeCurrent(
-                eglDisplay,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_CONTEXT,
-            )
-            EGL14.eglDestroySurface(eglDisplay, eglSurface)
-            eglSurface = null
-        }
-    }
-
-    fun finish() {
-        destroySurface()
-
-        if (eglContext != null) {
-            EGL14.eglDestroyContext(eglDisplay, eglContext)
-            eglContext = null
-        }
-        if (eglDisplay != null) {
-            EGL14.eglTerminate(eglDisplay)
-            eglDisplay = null
-        }
-    }
-
-    fun finishContext() {
-        destroySurface()
-        if (eglContext != null) {
-            EGL14.eglDestroyContext(eglDisplay, eglContext)
-            eglContext = null
-        }
-    }
-}
-
-/**
- * GL rendering thread using modern EGL14 APIs with VSync.
- */
-private class GLThread(
-    private val context: android.content.Context,
-    private val renderer: GLWallpaperService.Renderer,
-    private val eglContextClientVersion: Int,
-) : Thread() {
-    companion object {
-        private const val TAG = "GLThread"
-    }
-
-    private var targetFps = 60
-    private var targetFrameNanos = 1_000_000_000L / targetFps
-
-    private val threadManager = GLThreadManager()
-    private var holder: SurfaceHolder? = null
-    private var width = 0
-    private var height = 0
-    private var sizeChanged = true
-
-    @Volatile
-    private var done = false
-
-    @Volatile
-    private var paused = false
-
-    @Volatile
-    private var hasSurface = false
-
-    @Volatile
-    private var waitingForSurface = false
-
-    @Volatile
-    private var haveEgl = false
-
-    private var renderMode = GLWallpaperService.RENDERMODE_CONTINUOUSLY
-    private var requestRender = true
-
-    private val eventQueue = ArrayBlockingQueue<Runnable>(10)
-    private var eventsWaiting = false
-
-    private var eglHelper: EglHelper? = null
-
-    // Performance monitoring
-    private var frameStartNanos = 0L
-    private var droppedFrames = 0
-
-    init {
-        name = "GLThread $id"
-        updateRefreshRate()
-    }
-
-    private fun updateRefreshRate() {
-        val windowManager = context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
-
-        @Suppress("DEPRECATION")
-        val display = windowManager.defaultDisplay
-        val refreshRate = display?.refreshRate?.toInt() ?: 60
-        targetFps = refreshRate.coerceIn(30, 144)
-        targetFrameNanos = 1_000_000_000L / targetFps
-        Log.d(TAG, "Target refresh rate: $targetFps Hz")
-    }
-
-    override fun run() {
-        // Wallpaper rendering runs behind the foreground app/SystemUI; keep it at
-        // background priority so continuous re-renders (e.g. touch effects) don't
-        // steal CPU from foreground UI work like the notification shade.
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-        try {
-            guardedRun()
-        } catch (e: InterruptedException) {
-            // Thread interrupted, exit gracefully
-        } finally {
-            threadManager.threadExiting(this)
-        }
-    }
-
-    @Throws(InterruptedException::class)
-    private fun guardedRun() {
-        eglHelper = EglHelper(eglContextClientVersion)
-
-        try {
-            var tellRendererSurfaceCreated = true
-            var tellRendererSurfaceChanged = true
-
-            while (!isDone()) {
-                var w = 0
-                var h = 0
-                var changed = false
-                var needStart = false
-                var eventsWaiting = false
-
-                synchronized(threadManager) {
-                    while (true) {
-                        if (paused) {
-                            stopEglLocked()
-                        }
-
-                        if (!hasSurface) {
-                            if (!waitingForSurface) {
-                                stopEglLocked()
-                                waitingForSurface = true
-                                (threadManager as Object).notifyAll()
-                            }
-                        } else {
-                            if (!haveEgl) {
-                                if (threadManager.tryAcquireEglSurface(this)) {
-                                    haveEgl = true
-                                    eglHelper!!.start()
-                                    requestRender = true
-                                    needStart = true
-                                }
-                            }
-                        }
-
-                        if (done) return
-
-                        if (this.eventsWaiting) {
-                            eventsWaiting = true
-                            this.eventsWaiting = false
-                            break
-                        }
-
-                        if (!paused && hasSurface && haveEgl && width > 0 && height > 0 &&
-                            (requestRender || renderMode == GLWallpaperService.RENDERMODE_CONTINUOUSLY)
-                        ) {
-                            changed = sizeChanged
-                            w = width
-                            h = height
-                            sizeChanged = false
-                            requestRender = false
-                            if (hasSurface && waitingForSurface) {
-                                changed = true
-                                waitingForSurface = false
-                                (threadManager as Object).notifyAll()
-                            }
-                            break
-                        }
-
-                        (threadManager as Object).wait()
+            val handler = glHandler
+            val thread = glThread
+            glHandler = null
+            glThread = null
+            if (handler != null && thread != null) {
+                handler.post {
+                    choreographer?.removeFrameCallback(frameCallback)
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                        renderer?.onSurfaceDestroyed()
                     }
+                    destroyEgl()
+                    thread.quitSafely()
                 }
-
-                if (eventsWaiting) {
-                    var runnable: Runnable?
-                    if (haveEgl) {
-                        while (getEvent().also { runnable = it } != null) {
-                            runnable!!.run()
-                            if (isDone()) return
-                        }
-                    } else {
-                        this.eventsWaiting = true
-                    }
-                    continue
-                }
-
-                if (needStart) {
-                    tellRendererSurfaceCreated = true
-                    changed = true
-                }
-
-                if (changed) {
-                    if (!eglHelper!!.createSurface(holder!!)) {
-                        Log.e(TAG, "Failed to create EGL surface")
-                        continue
-                    }
-                    tellRendererSurfaceChanged = true
-                }
-
-                if (tellRendererSurfaceCreated) {
-                    renderer.onSurfaceCreated()
-                    tellRendererSurfaceCreated = false
-                }
-
-                if (tellRendererSurfaceChanged) {
-                    renderer.onSurfaceChanged(w, h)
-                    tellRendererSurfaceChanged = false
-                }
-
-                if (w > 0 && h > 0 && !paused) {
-                    frameStartNanos = System.nanoTime()
-
-                    renderer.onDrawFrame()
-
-                    val status = eglHelper!!.swap()
-                    if (status == GLWallpaperService.EglStatus.CONTEXT_LOST) {
-                        Log.w(TAG, "EGL context lost, resetting context")
-                        renderer.onSurfaceDestroyed()
-                        synchronized(threadManager) {
-                            haveEgl = false
-                            eglHelper!!.finishContext()
-                            threadManager.releaseEglSurface(this)
-                        }
-                        // Continue to next loop iteration which will re-init EGL
-                        continue
-                    }
-
-                    val frameDuration = System.nanoTime() - frameStartNanos
-                    if (frameDuration > targetFrameNanos * 2) {
-                        droppedFrames++
-                        if (droppedFrames % 60 == 0) {
-                            Log.w(TAG, "Dropped frames: $droppedFrames, last frame: ${frameDuration / 1_000_000}ms")
-                        }
-                    }
-                }
-            }
-        } finally {
-            synchronized(threadManager) {
-                stopEglLocked()
-                eglHelper!!.finish()
-            }
-        }
-    }
-
-    private fun stopEglLocked() {
-        if (haveEgl) {
-            haveEgl = false
-            eglHelper!!.destroySurface()
-            threadManager.releaseEglSurface(this)
-        }
-    }
-
-    private fun isDone(): Boolean {
-        synchronized(threadManager) {
-            return done
-        }
-    }
-
-    fun setRenderMode(renderMode: Int) {
-        synchronized(threadManager) {
-            this.renderMode = renderMode
-            if (renderMode == GLWallpaperService.RENDERMODE_CONTINUOUSLY) {
-                (threadManager as Object).notifyAll()
-            }
-        }
-    }
-
-    fun requestRender() {
-        synchronized(threadManager) {
-            requestRender = true
-            (threadManager as Object).notifyAll()
-        }
-    }
-
-    fun surfaceCreated(holder: SurfaceHolder) {
-        this.holder = holder
-        synchronized(threadManager) {
-            hasSurface = true
-            (threadManager as Object).notifyAll()
-        }
-    }
-
-    fun surfaceDestroyed() {
-        synchronized(threadManager) {
-            hasSurface = false
-            (threadManager as Object).notifyAll()
-            while (!waitingForSurface && isAlive && !done) {
                 try {
-                    (threadManager as Object).wait()
-                } catch (e: InterruptedException) {
-                    currentThread().interrupt()
+                    thread.join(2000)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                 }
             }
         }
-    }
 
-    fun onPause() {
-        synchronized(threadManager) {
-            paused = true
-            (threadManager as Object).notifyAll()
+        private fun scheduleFrameLocked() {
+            if (paused || eglSurface == EGL14.EGL_NO_SURFACE || width <= 0 || height <= 0) {
+                renderPending.set(false)
+                return
+            }
+            renderPending.set(true)
+            choreographer?.let {
+                it.removeFrameCallback(frameCallback)
+                it.postFrameCallback(frameCallback)
+            }
         }
-    }
 
-    fun onResume() {
-        synchronized(threadManager) {
-            paused = false
-            sizeChanged = true
-            requestRender = true
-            (threadManager as Object).notifyAll()
-        }
-    }
+        private fun drawFrame() {
+            if (paused || eglSurface == EGL14.EGL_NO_SURFACE || width <= 0 || height <= 0) return
 
-    fun onWindowResize(w: Int, h: Int) {
-        synchronized(threadManager) {
-            width = w
-            height = h
-            sizeChanged = true
-            (threadManager as Object).notifyAll()
-        }
-    }
+            renderer?.onDrawFrame()
 
-    fun requestExitAndWait() {
-        synchronized(threadManager) {
-            done = true
-            (threadManager as Object).notifyAll()
-        }
-        try {
-            join()
-        } catch (ex: InterruptedException) {
-            currentThread().interrupt()
-        }
-    }
-
-    fun queueEvent(runnable: Runnable) {
-        synchronized(this) {
-            if (eventQueue.offer(runnable)) {
-                synchronized(threadManager) {
-                    eventsWaiting = true
-                    (threadManager as Object).notifyAll()
+            if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
+                val error = EGL14.eglGetError()
+                if (error == EGL14.EGL_CONTEXT_LOST) {
+                    Log.w(TAG, "EGL context lost, recreating")
+                    renderer?.onSurfaceDestroyed()
+                    destroyEgl()
+                    val holder = currentHolder
+                    if (holder != null && initEgl(holder)) {
+                        renderer?.onSurfaceCreated()
+                        if (width > 0 && height > 0) {
+                            renderer?.onSurfaceChanged(width, height)
+                            scheduleFrameLocked()
+                        }
+                    }
+                } else {
+                    Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(error)}")
                 }
-            } else {
-                Log.w(TAG, "Event queue full, dropping event")
+                return
+            }
+
+            if (renderMode == RENDERMODE_CONTINUOUSLY) {
+                scheduleFrameLocked()
             }
         }
-    }
 
-    private fun getEvent(): Runnable? {
-        synchronized(this) {
-            return eventQueue.poll()
-        }
-    }
-
-    private inner class GLThreadManager {
-        @Volatile
-        private var eglOwner: GLThread? = null
-
-        @Synchronized
-        fun threadExiting(thread: GLThread) {
-            thread.done = true
-            if (eglOwner == thread) {
-                eglOwner = null
+        private fun initEgl(holder: SurfaceHolder): Boolean {
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+                eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+                    Log.e(TAG, "eglGetDisplay failed")
+                    return false
+                }
+                val version = IntArray(2)
+                if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+                    Log.e(TAG, "eglInitialize failed")
+                    eglDisplay = EGL14.EGL_NO_DISPLAY
+                    return false
+                }
+                val configAttribs = intArrayOf(
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_DEPTH_SIZE, 0,
+                    EGL14.EGL_STENCIL_SIZE, 0,
+                    EGL14.EGL_RENDERABLE_TYPE, if (eglClientVersion == 3) 64 else 4,
+                    EGL14.EGL_NONE,
+                )
+                val configs = arrayOfNulls<EGLConfig>(1)
+                val numConfigs = IntArray(1)
+                if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] == 0) {
+                    Log.e(TAG, "eglChooseConfig failed")
+                    return false
+                }
+                eglConfig = configs[0]
             }
-            (this as Object).notifyAll()
+
+            if (eglContext == EGL14.EGL_NO_CONTEXT) {
+                val contextAttribs = intArrayOf(
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, eglClientVersion,
+                    EGL14.EGL_NONE,
+                )
+                eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
+                if (eglContext == EGL14.EGL_NO_CONTEXT) {
+                    Log.e(TAG, "eglCreateContext failed")
+                    return false
+                }
+            }
+
+            destroyEglSurface()
+            val surface = EGL14.eglCreateWindowSurface(
+                eglDisplay, eglConfig, holder.surface, intArrayOf(EGL14.EGL_NONE), 0,
+            )
+            if (surface == null || surface == EGL14.EGL_NO_SURFACE) {
+                Log.e(TAG, "eglCreateWindowSurface failed: ${EGL14.eglGetError()}")
+                return false
+            }
+            eglSurface = surface
+
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                Log.e(TAG, "eglMakeCurrent failed: ${EGL14.eglGetError()}")
+                destroyEglSurface()
+                return false
+            }
+            EGL14.eglSwapInterval(eglDisplay, 1)
+            return true
         }
 
-        @Synchronized
-        fun tryAcquireEglSurface(thread: GLThread): Boolean {
-            if (eglOwner == thread || eglOwner == null) {
-                eglOwner = thread
-                (this as Object).notifyAll()
-                return true
+        private fun destroyEglSurface() {
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglMakeCurrent(
+                    eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT,
+                )
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                eglSurface = EGL14.EGL_NO_SURFACE
             }
-            return false
         }
 
-        @Synchronized
-        fun releaseEglSurface(thread: GLThread) {
-            if (eglOwner == thread) {
-                eglOwner = null
+        private fun destroyEgl() {
+            destroyEglSurface()
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                eglContext = EGL14.EGL_NO_CONTEXT
             }
-            (this as Object).notifyAll()
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglTerminate(eglDisplay)
+                eglDisplay = EGL14.EGL_NO_DISPLAY
+            }
+            eglConfig = null
         }
     }
 }

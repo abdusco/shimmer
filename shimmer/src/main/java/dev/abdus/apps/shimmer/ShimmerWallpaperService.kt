@@ -430,15 +430,14 @@ class ShimmerWallpaperService : GLWallpaperService() {
             }
         }
 
-        override fun onSurfaceCreated(h: SurfaceHolder) {
-            super.onSurfaceCreated(h)
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            super.onSurfaceCreated(holder)
             rendererReady = false
         }
 
-        override fun onSurfaceDestroyed(h: SurfaceHolder) {
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             rendererReady = false
-            renderer?.onSurfaceDestroyed()
-            super.onSurfaceDestroyed(h)
+            super.onSurfaceDestroyed(holder)
         }
 
         override fun onDestroy() {
