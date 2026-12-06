@@ -54,9 +54,9 @@ class ShimmerWallpaperService : GLWallpaperService() {
             },
         )
 
-        private var pendingImageUri: Uri? = null
-        private var imageLoadingJob: kotlinx.coroutines.Job? = null
-        private var imageCycleJob: kotlinx.coroutines.Job? = null
+        @Volatile
+        private var pendingCycle = false
+        private var imageJob: kotlinx.coroutines.Job? = null
         private var currentImageUri: Uri? = null
         private var sessionBlurEnabled = preferences.getBlurAmount() > 0f
 
@@ -178,7 +178,7 @@ class ShimmerWallpaperService : GLWallpaperService() {
                 val uriToLoad = if (candidate != null && folderRepository.isImageUriValid(candidate)) {
                     candidate
                 } else {
-                    folderRepository.nextImageUri()
+                    folderRepository.peekNextImageUri()
                 }
 
                 if (uriToLoad != null) {
@@ -198,15 +198,16 @@ class ShimmerWallpaperService : GLWallpaperService() {
         }
 
         override fun onReadyForNextImage() {
-            val uri = pendingImageUri ?: return
-            pendingImageUri = null
-            loadImage(uri)
+            if (!pendingCycle) return
+            pendingCycle = false
+            requestImageCycle()
         }
 
         private fun loadImage(uri: Uri) {
-            imageLoadingJob?.cancel()
+            pendingCycle = false
+            imageJob?.cancel()
 
-            imageLoadingJob = scope.launch {
+            imageJob = scope.launch {
                 val bitmap = imageLoader.loadFromUri(uri)
 
                 if (isActive && bitmap != null) {
@@ -218,8 +219,10 @@ class ShimmerWallpaperService : GLWallpaperService() {
         }
 
         private fun loadDefaultImage() {
-            imageLoadingJob?.cancel()
-            imageLoadingJob = scope.launch {
+            pendingCycle = false
+            imageJob?.cancel()
+
+            imageJob = scope.launch {
                 val bitmap = imageLoader.loadDefault()
                 if (isActive && bitmap != null) {
                     updateActiveImage(bitmap, null)
@@ -229,8 +232,11 @@ class ShimmerWallpaperService : GLWallpaperService() {
             }
         }
 
-        private fun updateActiveImage(bitmap: android.graphics.Bitmap, uri: Uri?) {
+        private suspend fun updateActiveImage(bitmap: android.graphics.Bitmap, uri: Uri?) {
             currentImageUri = uri
+            if (uri != null && !isPreview) {
+                folderRepository.markImageShown(uri)
+            }
             val blurAmount = preferences.getBlurAmount()
 
             queueEvent {
@@ -245,19 +251,20 @@ class ShimmerWallpaperService : GLWallpaperService() {
 
         private fun requestImageCycle() {
             if (renderer?.isAnimating() == true) {
-                scope.launch {
-                    val next = folderRepository.nextImageUri()
-                    if (next != null) pendingImageUri = next
+                pendingCycle = true
+                if (renderer?.isAnimating() == false && pendingCycle) {
+                    pendingCycle = false
+                } else {
+                    return
                 }
-                return
             }
 
-            if (imageCycleJob?.isActive == true) return
+            if (imageJob?.isActive == true) return
 
-            imageCycleJob = scope.launch {
+            imageJob = scope.launch {
                 var attempts = 0
                 while (attempts < 5) {
-                    val nextUri = folderRepository.nextImageUri()
+                    val nextUri = folderRepository.peekNextImageUri()
                     if (nextUri == null) {
                         Log.d(TAG, "No images available in DB")
                         break
@@ -267,6 +274,10 @@ class ShimmerWallpaperService : GLWallpaperService() {
                         val bitmap = imageLoader.loadFromUri(nextUri)
                             ?: throw java.io.FileNotFoundException("Failed to load bitmap")
 
+                        if (!isActive) {
+                            bitmap.recycle()
+                            return@launch
+                        }
                         updateActiveImage(bitmap, nextUri)
                         cycleScheduler.resetTimer()
                         return@launch
@@ -374,10 +385,7 @@ class ShimmerWallpaperService : GLWallpaperService() {
                         Actions.ACTION_SET_IMAGE -> {
                             val uri = intent.getParcelableExtra<Uri>(Actions.EXTRA_IMAGE_URI)
                             if (uri != null) {
-                                scope.launch {
-                                    folderRepository.updateImageLastShown(uri)
-                                    loadImage(uri)
-                                }
+                                loadImage(uri)
                             }
                         }
                     }

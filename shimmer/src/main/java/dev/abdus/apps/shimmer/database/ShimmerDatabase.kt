@@ -135,9 +135,6 @@ interface ImageDao {
     @Query("UPDATE images SET lastShownAt = :isoDate WHERE id = :id")
     suspend fun updateLastShown(id: Long, isoDate: String)
 
-    @Query("UPDATE images SET lastShownAt = :isoDate WHERE uri = :uri")
-    suspend fun updateLastShownByUri(uri: Uri, isoDate: String)
-
     @Query("UPDATE images SET favoriteRank = favoriteRank + 1 WHERE uri = :uri")
     suspend fun incrementFavoriteRank(uri: Uri)
 

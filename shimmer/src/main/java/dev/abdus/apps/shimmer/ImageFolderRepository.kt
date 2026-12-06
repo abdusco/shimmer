@@ -190,14 +190,15 @@ class ImageFolderRepository private constructor(context: Context) {
         }
     }
 
-    suspend fun nextImageUri(): Uri? {
-        val image = dao.findNextCycleImage() ?: return null
+    suspend fun peekNextImageUri(): Uri? = dao.findNextCycleImage()?.uri
+
+    suspend fun markImageShown(uri: Uri) {
+        val image = dao.getImageByUri(uri) ?: return
         val now = isoNow()
         db.withTransaction {
             dao.updateFolderLastPicked(image.folderId, now)
             dao.updateLastShown(image.id, now)
         }
-        return image.uri
     }
 
     suspend fun markImageAsInvalid(uri: Uri) = dao.deleteImageByUri(uri)
@@ -259,8 +260,6 @@ class ImageFolderRepository private constructor(context: Context) {
         dao.getImagesForFolderFlow(folderId)
 
     fun getRecentImagesFlow(): Flow<List<ImageEntry>> = dao.getRecentImagesFlow()
-
-    suspend fun updateImageLastShown(uri: Uri) = dao.updateLastShownByUri(uri, isoNow())
 
     suspend fun getCurrentImageName(uri: Uri?): String? = withContext(Dispatchers.IO) {
         if (uri == null) return@withContext null
