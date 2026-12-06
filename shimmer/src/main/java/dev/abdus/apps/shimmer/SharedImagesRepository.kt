@@ -7,6 +7,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 class SharedImagesRepository(
@@ -16,23 +18,23 @@ class SharedImagesRepository(
 ) {
     private val resolver get() = context.contentResolver
 
-    suspend fun saveSharedImages(uris: List<Uri>): Result<Int> = runCatching {
-        val targetFolderUri = SharedFolderResolver.getEffectiveSharedUri(preferences)
-        var count = 0
-        
-        uris.forEach { uri ->
-            if (SharedFolderResolver.isDefaultSharedUri(targetFolderUri)) {
-                saveToMediaStore(uri)
-            } else {
-                saveToFolder(targetFolderUri, uri)
+    suspend fun saveSharedImages(uris: List<Uri>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetFolderUri = SharedFolderResolver.getEffectiveSharedUri(preferences)
+            var count = 0
+
+            uris.forEach { uri ->
+                if (SharedFolderResolver.isDefaultSharedUri(targetFolderUri)) {
+                    saveToMediaStore(uri)
+                } else {
+                    saveToFolder(targetFolderUri, uri)
+                }
+                count++
             }
-            count++
+
+            folderRepository.refreshFolder(targetFolderUri)
+            count
         }
-        
-        // Refresh the shared folder in the DB
-        folderRepository.refreshFolder(targetFolderUri)
-        
-        count
     }
 
     private fun saveToFolder(folderUri: Uri, sourceUri: Uri) {
