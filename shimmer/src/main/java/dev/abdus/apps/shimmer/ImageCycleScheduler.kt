@@ -14,18 +14,19 @@ class ImageCycleScheduler(
     private val onCycleImage: () -> Unit
 ) {
     private var job: Job? = null
-    private var isRunning = false
-    private var isVisible = false
+    @Volatile private var isRunning = false
+    @Volatile private var isVisible = false
 
-    private var cycleStartTime = 0L
-    private var pausedAt = 0L
-    private var totalPausedDuration = 0L
+    @Volatile private var cycleStartTime = 0L
+    @Volatile private var pausedAt = 0L
+    @Volatile private var totalPausedDuration = 0L
     private var pauseJob: Job? = null
 
     fun updateEnabled(enabled: Boolean) {
         if (enabled) start() else stop()
     }
 
+    @Synchronized
     fun start() {
         if (isRunning) return
 
@@ -58,25 +59,30 @@ class ImageCycleScheduler(
         isVisible = visible
     }
 
+    @Synchronized
     fun pauseTemporarily(durationMs: Long = 2000L) {
         pauseJob?.cancel()
         pausedAt = System.currentTimeMillis()
 
         pauseJob = scope.launch {
             delay(durationMs)
-            if (pausedAt != 0L) {
-                totalPausedDuration += System.currentTimeMillis() - pausedAt
-                pausedAt = 0L
+            synchronized(this@ImageCycleScheduler) {
+                if (pausedAt != 0L) {
+                    totalPausedDuration += System.currentTimeMillis() - pausedAt
+                    pausedAt = 0L
+                }
             }
         }
     }
 
+    @Synchronized
     fun stop() {
         isRunning = false
         job?.cancel()
         job = null
     }
 
+    @Synchronized
     fun reset() {
         stop()
         pauseJob?.cancel()
@@ -87,15 +93,13 @@ class ImageCycleScheduler(
 
     private fun getElapsedTime(): Long {
         val now = System.currentTimeMillis()
+        val pauseStart = pausedAt
         val totalElapsed = now - cycleStartTime
-        val effectivePause = if (pausedAt != 0L) {
-            now - pausedAt
-        } else {
-            0L
-        }
+        val effectivePause = if (pauseStart != 0L) now - pauseStart else 0L
         return totalElapsed - totalPausedDuration - effectivePause
     }
 
+    @Synchronized
     fun resetTimer() {
         cycleStartTime = System.currentTimeMillis()
         totalPausedDuration = 0L

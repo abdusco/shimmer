@@ -186,7 +186,7 @@ class ShimmerWallpaperService : GLWallpaperService() {
                 } else {
                     loadDefaultImage()
                 }
-                cycleScheduler.start()
+                cycleScheduler.updateEnabled(preferences.getImageCycleSettings().enabled)
             }
         }
 
